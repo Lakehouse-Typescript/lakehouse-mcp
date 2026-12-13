@@ -23,7 +23,7 @@
     "iceberg-rest-catalog"
   ],
   "bin": {
-    "lakehouse-mcp": "./dist/index.js"
+    "lakehouse-mcp": "dist/index.js"
   },
   "files": [
     "dist/",
