@@ -4,12 +4,30 @@ import type { TableIdentifier } from 'iceberg-typescript/rest';
 import * as z from 'zod/v4';
 import type { LakehouseMcpConfig } from './config.js';
 import { CatalogConnection } from './catalog.js';
-import { errorResult, successResult } from './format.js';
+import { errorResult, ResponseBudget, successResult } from './format.js';
+import { sqlJsonValue } from './sql-values.js';
 import type { RestTable } from 'iceberg-typescript/rest';
 
-const tableName = z.string().trim().min(1).max(255);
-const namespaceSchema = z.array(z.string().trim().min(1).max(255)).max(8);
-const metadataTableSchema = z.enum(['snapshots', 'history', 'refs']);
+const tableName = z.string().min(1).max(255);
+const namespaceSchema = z.array(z.string().min(1).max(255)).max(8);
+const metadataTableSchema = z.enum([
+  'snapshots', 'history', 'refs', 'metadata_log_entries', 'manifests',
+  'all_manifests', 'entries', 'all_entries', 'files', 'data_files',
+  'delete_files', 'all_files', 'all_data_files', 'all_delete_files',
+  'partitions', 'position_deletes',
+]);
+const snapshotIdSchema = z.string().regex(/^-?(?:0|[1-9]\d{0,18})$/).refine((value) => {
+  if (!/^-?(?:0|[1-9]\d{0,18})$/.test(value)) return false;
+  const id = BigInt(value);
+  return id >= -(2n ** 63n) && id < 2n ** 63n;
+}, 'Snapshot ID must be a signed 64-bit decimal integer.');
+const selectionFields = {
+  snapshotId: snapshotIdSchema.optional().describe('Exact snapshot ID as a decimal string.'),
+  ref: z.string().min(1).max(255).optional().describe('Iceberg branch or tag name.'),
+};
+const maxOffset = 1_000_000;
+const offsetSchema = z.number().int().min(0).max(maxOffset).default(0)
+  .describe('Number of entries to skip. Use nextOffset from the previous result.');
 const sensitiveMetadataKey = /secret|token|password|credential|private[-_]?key|(?:access|api)[-_]?key|authorization|cookie|sas(?:[-_]?token)?|signature/i;
 
 function operationSignal(requestSignal: AbortSignal, timeoutMs: number): AbortSignal {
@@ -36,20 +54,63 @@ function toolResult<T>(
 function restrictedSession(
   config: LakehouseMcpConfig,
   table: RestTable,
+  selection: { snapshotId?: bigint; ref?: string },
+  maxSqlLength: number,
 ): SqlSession {
   return new SqlSession({
     access: 'restricted',
     limits: {
-      maxResultRows: config.maxResultRows,
+      maxResultRows: config.maxResultRows + 1,
       maxScannedRows: config.maxScannedRows,
       maxWorkingMemoryBytes: config.maxWorkingMemoryBytes,
-      maxSqlLength: config.maxSqlLength,
+      maxSqlLength,
       maxSqlTokens: 1_024,
       maxStringLength: Math.min(config.maxResponseBytes, 1_000_000),
       maxRecursionLevel: 20,
       maxRecursionRows: Math.min(config.maxScannedRows, 100_000),
     },
-  }).register('lakehouse_table', icebergSource(table));
+  }).register('lakehouse_table', icebergSource(table, {
+    ...selection,
+    ...(selection.snapshotId !== undefined || selection.ref !== undefined
+      ? { useSnapshotSchema: true } : {}),
+  }));
+}
+
+function snapshotSelection(snapshotId?: string, ref?: string) {
+  if (snapshotId !== undefined && ref !== undefined) {
+    throw new Error('Choose either snapshotId or ref.');
+  }
+  return {
+    ...(snapshotId !== undefined && { snapshotId: BigInt(snapshotId) }),
+    ...(ref !== undefined && { ref }),
+  };
+}
+
+function nextPageOffset(offset: number, count: number): number {
+  const next = offset + count;
+  if (next > maxOffset) {
+    throw new Error(`The next page exceeds the maximum offset of ${maxOffset}. Narrow the selection.`);
+  }
+  return next;
+}
+
+async function catalogPage<T>(
+  source: AsyncIterable<T>,
+  offset: number,
+  limit: number,
+  signal: AbortSignal,
+) {
+  const items: T[] = [];
+  let index = 0;
+  for await (const item of source) {
+    signal.throwIfAborted();
+    if (index++ < offset) continue;
+    if (items.length === limit) {
+      return { items, nextOffset: nextPageOffset(offset, items.length) };
+    }
+    items.push(item);
+  }
+  return { items, nextOffset: null };
 }
 
 async function executeTableQuery(
@@ -58,10 +119,12 @@ async function executeTableQuery(
   sql: string,
   maxRows: number,
   signal: AbortSignal,
+  selection: { snapshotId?: bigint; ref?: string },
+  maxSqlLength = config.maxSqlLength,
 ) {
-  const result = await restrictedSession(config, table).query(sql, {
+  const result = await restrictedSession(config, table, selection, maxSqlLength).stream(sql, {
     signal,
-    maxResultRows: maxRows,
+    maxResultRows: maxRows + 1,
   });
   const usedKeys = new Set<string>();
   const outputColumns = result.columns.map(({ name, type }, index) => {
@@ -75,10 +138,19 @@ async function executeTableQuery(
     return { name, type, key, index };
   });
   const columns = outputColumns.map(({ name, type, key }) => ({ name, type, key }));
-  const rows = result.rows.map((row) => Object.fromEntries(
-    outputColumns.map(({ key, index }) => [key, row[index]]),
-  ));
-  return { columns, rows, count: rows.length };
+  const rows: Record<string, unknown>[] = [];
+  const budget = new ResponseBudget(config.maxResponseBytes);
+  let truncated = false;
+  for await (const row of result.rows) {
+    if (rows.length === maxRows) {
+      truncated = true;
+      break;
+    }
+    rows.push(budget.add(Object.fromEntries(
+      outputColumns.map(({ key, index }) => [key, sqlJsonValue(row[index] ?? null)]),
+    )));
+  }
+  return { columns, rows, count: rows.length, truncated };
 }
 
 function quoteIdentifier(identifier: string): string {
@@ -123,6 +195,7 @@ function registerListNamespaces(
       inputSchema: z.object({
         parent: namespaceSchema.default([]).describe('Parent namespace parts. Use an empty list for top-level namespaces.'),
         limit: z.number().int().min(1).max(500).default(100).describe('Maximum number of namespaces to return.'),
+        offset: offsetSchema,
       }),
       annotations: {
         readOnlyHint: true,
@@ -131,15 +204,15 @@ function registerListNamespaces(
         openWorldHint: true,
       },
     },
-    async ({ parent, limit }, context) => toolResult(config, async () => {
+    async ({ parent, limit, offset }, context) => toolResult(config, async () => {
       const signal = operationSignal(context.mcpReq.signal, config.timeoutMs);
       const catalog = await connection.get(signal);
-      const namespaces = await catalog.listNamespaces(parent, {
-        limit,
+      const { items: namespaces, nextOffset } = await catalogPage(catalog.iterateNamespaces(parent, {
+        limit: offset + limit + 1,
         pageSize: Math.min(limit, 100),
         signal,
-      });
-      return { namespaces, count: namespaces.length };
+      }), offset, limit, signal);
+      return { namespaces, count: namespaces.length, nextOffset };
     })(),
   );
 }
@@ -157,6 +230,7 @@ function registerListTables(
       inputSchema: z.object({
         namespace: namespaceSchema.min(1).describe('Namespace parts, from top level to leaf.'),
         limit: z.number().int().min(1).max(500).default(100).describe('Maximum number of tables to return.'),
+        offset: offsetSchema,
       }),
       annotations: {
         readOnlyHint: true,
@@ -165,15 +239,15 @@ function registerListTables(
         openWorldHint: true,
       },
     },
-    async ({ namespace, limit }, context) => toolResult(config, async () => {
+    async ({ namespace, limit, offset }, context) => toolResult(config, async () => {
       const signal = operationSignal(context.mcpReq.signal, config.timeoutMs);
       const catalog = await connection.get(signal);
-      const tables = await catalog.listTables(namespace, {
-        limit,
+      const { items: tables, nextOffset } = await catalogPage(catalog.iterateTables(namespace, {
+        limit: offset + limit + 1,
         pageSize: Math.min(limit, 100),
         signal,
-      });
-      return { namespace, tables, count: tables.length };
+      }), offset, limit, signal);
+      return { namespace, tables, count: tables.length, nextOffset };
     })(),
   );
 }
@@ -236,8 +310,9 @@ function registerReadTable(
       inputSchema: z.object({
         namespace: namespaceSchema.min(1).describe('Namespace parts, from top level to leaf.'),
         table: tableName.describe('Iceberg table name.'),
-        columns: z.array(z.string().trim().min(1).max(255)).min(1).max(100).optional().describe('Top-level column names to return.'),
+        columns: z.array(z.string().min(1).max(255)).min(1).max(100).optional().describe('Top-level column names to return.'),
         limit: z.number().int().min(1).max(config.maxResultRows).default(defaultLimit).describe('Maximum number of rows to return.'),
+        ...selectionFields,
       }),
       annotations: {
         readOnlyHint: true,
@@ -246,20 +321,30 @@ function registerReadTable(
         openWorldHint: true,
       },
     },
-    async ({ namespace, table: name, columns, limit }, context) => toolResult(config, async () => {
+    async ({ namespace, table: name, columns, limit, snapshotId, ref }, context) => toolResult(config, async () => {
       const signal = operationSignal(context.mcpReq.signal, config.timeoutMs);
+      const selection = snapshotSelection(snapshotId, ref);
       const catalog = await connection.get(signal);
       const id = tableIdentifier(namespace, name);
       const loaded = await catalog.loadTable(id, { signal });
       const projection = columns?.map(quoteIdentifier).join(', ') ?? '*';
+      const sql = `SELECT ${projection} FROM lakehouse_table LIMIT ${limit + 1}`;
       const result = await executeTableQuery(
         config,
         loaded,
-        `SELECT ${projection} FROM lakehouse_table LIMIT ${limit}`,
+        sql,
         limit,
         signal,
+        selection,
+        Math.max(config.maxSqlLength, sql.length),
       );
-      return { identifier: id, ...result, limit };
+      return {
+        identifier: id,
+        ...(snapshotId !== undefined && { snapshotId }),
+        ...(ref !== undefined && { ref }),
+        ...result,
+        limit,
+      };
     })(),
   );
 }
@@ -280,6 +365,7 @@ function registerQueryTable(
         table: tableName.describe('Iceberg table name.'),
         sql: z.string().trim().min(1).max(config.maxSqlLength).describe('Read-only SQL statement using lakehouse_table as the selected table.'),
         maxRows: z.number().int().min(1).max(config.maxResultRows).default(defaultLimit).describe('Maximum number of result rows.'),
+        ...selectionFields,
       }),
       annotations: {
         readOnlyHint: true,
@@ -288,8 +374,9 @@ function registerQueryTable(
         openWorldHint: true,
       },
     },
-    async ({ namespace, table: name, sql, maxRows }, context) => toolResult(config, async () => {
+    async ({ namespace, table: name, sql, maxRows, snapshotId, ref }, context) => toolResult(config, async () => {
       const signal = operationSignal(context.mcpReq.signal, config.timeoutMs);
+      const selection = snapshotSelection(snapshotId, ref);
       const catalog = await connection.get(signal);
       const id = tableIdentifier(namespace, name);
       const loaded = await catalog.loadTable(id, { signal });
@@ -299,8 +386,15 @@ function registerQueryTable(
         sql,
         maxRows,
         signal,
+        selection,
       );
-      return { identifier: id, ...result, maxRows };
+      return {
+        identifier: id,
+        ...(snapshotId !== undefined && { snapshotId }),
+        ...(ref !== undefined && { ref }),
+        ...result,
+        maxRows,
+      };
     })(),
   );
 }
@@ -315,12 +409,13 @@ function registerReadMetadataTable(
     'read_metadata_table',
     {
       title: 'Read Iceberg metadata',
-      description: 'Inspect bounded rows from the snapshots, history, or refs metadata table for an Iceberg table.',
+      description: 'Inspect bounded rows from an Iceberg metadata table. File and manifest tables may require storage access.',
       inputSchema: z.object({
         namespace: namespaceSchema.min(1).describe('Namespace parts, from top level to leaf.'),
         table: tableName.describe('Iceberg table name.'),
-        metadataTable: metadataTableSchema.describe('Snapshots, history, or table references.'),
+        metadataTable: metadataTableSchema.describe('Iceberg metadata table to read.'),
         limit: z.number().int().min(1).max(config.maxResultRows).default(defaultLimit).describe('Maximum number of metadata rows to return.'),
+        offset: offsetSchema,
       }),
       annotations: {
         readOnlyHint: true,
@@ -329,26 +424,31 @@ function registerReadMetadataTable(
         openWorldHint: true,
       },
     },
-    async ({ namespace, table: name, metadataTable, limit }, context) => toolResult(config, async () => {
+    async ({ namespace, table: name, metadataTable, limit, offset }, context) => toolResult(config, async () => {
       const signal = operationSignal(context.mcpReq.signal, config.timeoutMs);
       const catalog = await connection.get(signal);
       const id = tableIdentifier(namespace, name);
       const rows: unknown[] = [];
+      const budget = new ResponseBudget(config.maxResponseBytes);
+      let index = 0;
+      let nextOffset: number | null = null;
       for await (const row of catalog.scanMetadata(id, metadataTable, { signal })) {
         signal.throwIfAborted();
-        rows.push(redactMetadataRow(row));
-        if (rows.length >= limit) {
+        if (index++ < offset) continue;
+        if (rows.length === limit) {
+          nextOffset = nextPageOffset(offset, rows.length);
           break;
         }
+        rows.push(budget.add(redactMetadataRow(row)));
       }
-      return { identifier: id, metadataTable, rows, count: rows.length, limit };
+      return { identifier: id, metadataTable, rows, count: rows.length, limit, nextOffset };
     })(),
   );
 }
 
 export function createServer(config: LakehouseMcpConfig): McpServer {
   const server = new McpServer(
-    { name: 'lakehouse-mcp', version: '0.1.0' },
+    { name: 'lakehouse-mcp', version: '0.2.0' },
     { maxToolInputElements: 2_000 },
   );
   const connection = new CatalogConnection(config);

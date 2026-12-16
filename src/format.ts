@@ -69,6 +69,24 @@ function asRecord(value: unknown): Record<string, unknown> {
   return { data: value };
 }
 
+export class ResponseBudget {
+  readonly #maxBytes: number;
+  #bytes = 0;
+
+  constructor(maxBytes: number) {
+    this.#maxBytes = maxBytes;
+  }
+
+  add<T>(value: T): T {
+    const json = JSON.stringify(jsonValue(value, new WeakSet()));
+    this.#bytes += Buffer.byteLength(json, 'utf8');
+    if (this.#bytes > this.#maxBytes) {
+      throw new ResponseSizeError(this.#maxBytes);
+    }
+    return value;
+  }
+}
+
 export function successResult(data: unknown, maxBytes: number): CallToolResult {
   const structuredContent = asRecord(jsonValue(data, new WeakSet()));
   const text = JSON.stringify(structuredContent, null, 2);
