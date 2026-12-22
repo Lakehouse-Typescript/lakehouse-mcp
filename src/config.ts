@@ -23,6 +23,7 @@ export interface LakehouseMcpConfig {
   readonly timeoutMs: number;
   readonly maxResultRows: number;
   readonly maxScannedRows: number;
+  readonly maxJoinComparisons: number;
   readonly maxWorkingMemoryBytes: number;
   readonly maxResponseBytes: number;
   readonly maxSqlLength: number;
@@ -232,7 +233,10 @@ function googleAccessToken(rememberSecret: (secret: string) => void): () => Prom
         };
       })();
       return await (await tokenSource)();
-    } catch {
+    } catch (error) {
+      if (isMissingModule(error)) {
+        throw new Error('Install google-auth-library to use Google Cloud application default credentials.');
+      }
       throw new Error(
         'Google Cloud authentication could not obtain an access token.',
       );
@@ -261,12 +265,19 @@ function azureAccessToken(
         };
       })();
       return await (await tokenSource)();
-    } catch {
+    } catch (error) {
+      if (isMissingModule(error)) {
+        throw new Error('Install @azure/identity to use Azure application default credentials.');
+      }
       throw new Error(
         'Azure authentication could not obtain a storage access token.',
       );
     }
   };
+}
+
+function isMissingModule(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === 'ERR_MODULE_NOT_FOUND';
 }
 
 function localHost(hostname: string): boolean {
@@ -551,6 +562,13 @@ export function loadConfig(environment: Environment = process.env): LakehouseMcp
       100_000,
       1,
       5_000_000,
+    ),
+    maxJoinComparisons: integerValue(
+      environment,
+      'LAKEHOUSE_MCP_MAX_JOIN_COMPARISONS',
+      1_000_000,
+      1,
+      10_000_000,
     ),
     maxWorkingMemoryBytes: integerValue(
       environment,

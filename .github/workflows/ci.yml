@@ -3,6 +3,7 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -21,3 +22,56 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
+  sql-budget:
+    name: SQL budget and README integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: lakehouse-mcp
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: Lakehouse-Typescript/iceberg-sql
+          ref: ${{ vars.ICEBERG_SQL_REF || 'main' }}
+          path: iceberg-sql
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            iceberg-sql/package-lock.json
+            lakehouse-mcp/package-lock.json
+      - run: npm ci
+        working-directory: iceberg-sql
+      - run: npm run build
+        working-directory: iceberg-sql
+      - name: Pack SQL
+        id: pack-sql
+        working-directory: iceberg-sql
+        run: |
+          archive=$(npm pack --ignore-scripts --silent --pack-destination "$RUNNER_TEMP")
+          echo "archive=$RUNNER_TEMP/$archive" >> "$GITHUB_OUTPUT"
+      - run: npm ci
+        working-directory: lakehouse-mcp
+      - name: Install the SQL build
+        working-directory: lakehouse-mcp
+        run: >-
+          npm install --no-save --ignore-scripts --package-lock=false
+          --strict-peer-deps "${{ steps.pack-sql.outputs.archive }}"
+      - name: Verify bounded joins
+        working-directory: lakehouse-mcp
+        env:
+          LAKEHOUSE_MCP_REQUIRE_JOIN_LIMIT: '1'
+        run: npm test
+      - name: Check README installs with the SQL candidate
+        working-directory: lakehouse-mcp
+        env:
+          README_ICEBERG_SQL_PACK: ${{ steps.pack-sql.outputs.archive }}
+        run: npm run test:readme-installs
+      - name: Check README installs with published siblings
+        if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        working-directory: lakehouse-mcp
+        run: npm run test:readme-installs

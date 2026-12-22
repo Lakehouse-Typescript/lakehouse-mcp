@@ -1,13 +1,8 @@
 import type { CallToolResult } from '@modelcontextprotocol/server';
+import { ResponseSizeError } from './error-definitions.js';
 
-export class ResponseSizeError extends Error {
-  constructor(maxBytes: number) {
-    super(
-      `The result exceeds the ${maxBytes}-byte response budget. Select fewer columns or rows.`,
-    );
-    this.name = 'ResponseSizeError';
-  }
-}
+
+export { ResponseSizeError } from './error-definitions.js';
 
 function jsonValue(value: unknown, seen: WeakSet<object>): unknown {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') {

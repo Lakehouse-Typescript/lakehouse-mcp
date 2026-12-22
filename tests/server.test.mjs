@@ -10,6 +10,7 @@ import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { defineSchema, optional, required, stringifyIcebergJson } from 'iceberg-typescript';
 import { LocalTable } from 'iceberg-typescript/table';
+import { validateSqlLimits } from 'iceberg-sql';
 
 const packageVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
@@ -238,6 +239,27 @@ test('runs SQL with unique output keys and bounded results', async () => {
   assert.deepEqual(historical.data.rows, [{ n: '2' }]);
 });
 
+test('counts whole snapshots from metadata without consuming the scan budget', async () => {
+  const limited = await connectClient({ LAKEHOUSE_MCP_MAX_SCANNED_ROWS: '1' });
+  try {
+    const current = await call('query_table', {
+      ...orders, sql: 'SELECT COUNT(*) AS n FROM lakehouse_table',
+    }, limited);
+    assert.equal(current.error, false);
+    assert.deepEqual(current.data.rows, [{ n: '3' }]);
+    const historical = await call('query_table', {
+      ...orders, ref: 'baseline', sql: 'SELECT COUNT(*) AS n FROM lakehouse_table',
+    }, limited);
+    assert.deepEqual(historical.data.rows, [{ n: '2' }]);
+    const filtered = await call('query_table', {
+      ...orders, sql: "SELECT COUNT(*) AS n FROM lakehouse_table WHERE region = 'west'",
+    }, limited);
+    assert.equal(filtered.error, true);
+  } finally {
+    await limited.close();
+  }
+});
+
 test('reads snapshot and file metadata from real Iceberg files', async () => {
   const snapshots = await call('read_metadata_table', { ...orders, metadataTable: 'snapshots' });
   assert.equal(snapshots.error, false);
@@ -290,7 +312,61 @@ test('reports invalid selections, SQL and catalog errors', async () => {
   assert.doesNotMatch(missing.data.error, /fixture-secret/);
 });
 
+test('rejects unknown tool arguments and caps requested row counts', async () => {
+  const invalid = await client.callTool({
+    name: 'query_table',
+    arguments: { ...orders, sql: 'SELECT id FROM lakehouse_table', maxRow: 2 },
+  });
+  assert.equal(invalid.isError, true);
+  assert.match(invalid.content[0].text, /maxRow/);
+
+  const limited = await connectClient({ LAKEHOUSE_MCP_MAX_RESULT_ROWS: '2' });
+  try {
+    const read = await call('read_table', { ...orders, columns: ['id'], limit: 100 }, limited);
+    assert.equal(read.error, false);
+    assert.equal(read.data.limit, 2);
+    assert.equal(read.data.count, 2);
+    assert.equal(read.data.truncated, true);
+
+    const query = await call('query_table', {
+      ...orders, sql: 'SELECT id FROM lakehouse_table ORDER BY id LIMIT 100', maxRows: 100,
+    }, limited);
+    assert.equal(query.error, false);
+    assert.equal(query.data.maxRows, 2);
+    assert.equal(query.data.count, 2);
+    assert.equal(query.data.truncated, true);
+
+    const readAlias = await call('read_table', { ...orders, columns: ['id'], maxRows: 1 }, limited);
+    assert.equal(readAlias.data.limit, 1);
+    const queryAlias = await call('query_table', {
+      ...orders, sql: 'SELECT id FROM lakehouse_table', limit: 1,
+    }, limited);
+    assert.equal(queryAlias.data.maxRows, 1);
+    const conflict = await call('read_table', { ...orders, limit: 1, maxRows: 2 }, limited);
+    assert.equal(conflict.error, true);
+    assert.match(conflict.data.error, /limit or maxRows/);
+  } finally {
+    await limited.close();
+  }
+});
+
 test('enforces response and scan budgets through the MCP protocol', async () => {
+  const joinLimited = await connectClient({ LAKEHOUSE_MCP_MAX_JOIN_COMPARISONS: '4' });
+  try {
+    const join = await call('query_table', {
+      ...orders, sql: 'SELECT a.id FROM lakehouse_table a CROSS JOIN lakehouse_table b',
+    }, joinLimited);
+    assert.equal(join.error, true);
+    assert.match(join.data.error, /join|comparison/i);
+    const expanded = await call('query_table', {
+      ...orders,
+      sql: "SELECT a.id FROM lakehouse_table a CROSS JOIN UNNEST(SPLIT('x,y,z', ',')) AS u(value)",
+    }, joinLimited);
+    assert.equal(expanded.error, true);
+    assert.match(expanded.data.error, /join|comparison|unnest/i);
+  } finally {
+    await joinLimited.close();
+  }
   const limited = await connectClient({
     LAKEHOUSE_MCP_MAX_RESPONSE_BYTES: '1024',
     LAKEHOUSE_MCP_MAX_SCANNED_ROWS: '1',
@@ -309,5 +385,48 @@ test('enforces response and scan budgets through the MCP protocol', async () => 
     assert.match(response.data.error, /response budget/i);
   } finally {
     await small.close();
+  }
+});
+
+test('meters candidate pairs and expanded rows through the MCP protocol', async () => {
+  let supportsJoinLimit = true;
+  try {
+    validateSqlLimits({ maxJoinComparisons: 1 });
+  } catch {
+    supportsJoinLimit = false;
+  }
+  if (process.env.LAKEHOUSE_MCP_REQUIRE_JOIN_LIMIT === '1') {
+    assert.equal(supportsJoinLimit, true, 'SQL must support join comparison limits');
+  }
+
+  const cross = 'SELECT a.id AS left_id, b.id AS right_id FROM lakehouse_table a CROSS JOIN lakehouse_table b';
+  const expanded = "SELECT a.id FROM lakehouse_table a CROSS JOIN UNNEST(SPLIT('x,y,z', ',')) AS u(value)";
+  if (!supportsJoinLimit) {
+    const single = await call('query_table', { ...orders, sql: 'SELECT id FROM lakehouse_table' });
+    assert.equal(single.error, false);
+    assert.equal(single.data.count, 3);
+    for (const sql of [cross, expanded]) {
+      const result = await call('query_table', { ...orders, sql });
+      assert.equal(result.error, true);
+      assert.match(result.data.error, /require an iceberg-sql version with join limits/i);
+    }
+    return;
+  }
+
+  for (const sql of [cross, expanded]) {
+    const allowed = await call('query_table', { ...orders, sql });
+    assert.equal(allowed.error, false, JSON.stringify(allowed.data));
+    assert.equal(allowed.data.count, 9);
+  }
+  const limited = await connectClient({ LAKEHOUSE_MCP_MAX_JOIN_COMPARISONS: '4' });
+  try {
+    const noMatches = 'SELECT a.id FROM lakehouse_table a JOIN lakehouse_table b ON a.id > b.id + 100';
+    for (const sql of [cross, noMatches, expanded]) {
+      const result = await call('query_table', { ...orders, sql }, limited);
+      assert.equal(result.error, true, JSON.stringify(result.data));
+      assert.match(result.data.error, /comparison limit of 4/i);
+    }
+  } finally {
+    await limited.close();
   }
 });

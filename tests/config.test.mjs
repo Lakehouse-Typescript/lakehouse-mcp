@@ -17,6 +17,7 @@ test('REST catalog defaults use bounded results and S3 storage', () => {
   assert.equal(config.timeoutMs, 30_000);
   assert.equal(config.maxResultRows, 500);
   assert.equal(config.maxScannedRows, 100_000);
+  assert.equal(config.maxJoinComparisons, 1_000_000);
   assert.equal(config.maxWorkingMemoryBytes, 32 * 1024 * 1024);
   assert.equal(config.maxResponseBytes, 1_000_000);
   assert.equal(config.maxSqlLength, 16_384);

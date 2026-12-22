@@ -1,11 +1,12 @@
 import { McpServer } from '@modelcontextprotocol/server';
-import { icebergSource, SqlSession } from 'iceberg-sql';
+import { icebergSource, SqlSession, validateSqlLimits, type PlanStep } from 'iceberg-sql';
 import type { TableIdentifier } from 'iceberg-typescript/rest';
 import * as z from 'zod/v4';
 import type { LakehouseMcpConfig } from './config.js';
 import { CatalogConnection } from './catalog.js';
 import { errorResult, ResponseBudget, successResult } from './format.js';
 import { sqlJsonValue } from './sql-values.js';
+import { isWholeTableCount, metadataRowCount } from './metadata-count.js';
 import type { RestTable } from 'iceberg-typescript/rest';
 
 const tableName = z.string().min(1).max(255);
@@ -28,7 +29,30 @@ const selectionFields = {
 const maxOffset = 1_000_000;
 const offsetSchema = z.number().int().min(0).max(maxOffset).default(0)
   .describe('Number of entries to skip. Use nextOffset from the previous result.');
+const rowLimitSchema = z.number().int().min(1).optional()
+  .describe('Maximum number of rows to return, capped by the server.');
 const sensitiveMetadataKey = /secret|token|password|credential|private[-_]?key|(?:access|api)[-_]?key|authorization|cookie|sas(?:[-_]?token)?|signature/i;
+
+const supportsJoinLimit = (() => {
+  try {
+    validateSqlLimits({ maxJoinComparisons: 1 });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+function requiresJoinLimit(plan: PlanStep): boolean {
+  const pending = [plan];
+  let scans = 0;
+  while (pending.length) {
+    const step = pending.pop()!;
+    if (/join|subquer|unnest/i.test(step.operator)) return true;
+    if (step.operator === 'Scan' && ++scans > 1) return true;
+    if (step.inputs) pending.push(...step.inputs);
+  }
+  return false;
+}
 
 function operationSignal(requestSignal: AbortSignal, timeoutMs: number): AbortSignal {
   return AbortSignal.any([requestSignal, AbortSignal.timeout(timeoutMs)]);
@@ -60,6 +84,7 @@ function restrictedSession(
   return new SqlSession({
     access: 'restricted',
     limits: {
+      ...(supportsJoinLimit && { maxJoinComparisons: config.maxJoinComparisons }),
       maxResultRows: config.maxResultRows + 1,
       maxScannedRows: config.maxScannedRows,
       maxWorkingMemoryBytes: config.maxWorkingMemoryBytes,
@@ -84,6 +109,13 @@ function snapshotSelection(snapshotId?: string, ref?: string) {
     ...(snapshotId !== undefined && { snapshotId: BigInt(snapshotId) }),
     ...(ref !== undefined && { ref }),
   };
+}
+
+function rowLimit(limit: number | undefined, maxRows: number | undefined, fallback: number, cap: number): number {
+  if (limit !== undefined && maxRows !== undefined && limit !== maxRows) {
+    throw new Error('Choose either limit or maxRows.');
+  }
+  return Math.min(limit ?? maxRows ?? fallback, cap);
 }
 
 function nextPageOffset(offset: number, count: number): number {
@@ -122,10 +154,16 @@ async function executeTableQuery(
   selection: { snapshotId?: bigint; ref?: string },
   maxSqlLength = config.maxSqlLength,
 ) {
-  const result = await restrictedSession(config, table, selection, maxSqlLength).stream(sql, {
+  const session = restrictedSession(config, table, selection, maxSqlLength);
+  if (!supportsJoinLimit && requiresJoinLimit(await session.explain(sql, { signal }))) {
+    throw new Error('Join and subquery queries require an iceberg-sql version with join limits.');
+  }
+  const result = await session.stream(sql, {
     signal,
     maxResultRows: maxRows + 1,
   });
+  const count = isWholeTableCount(sql) ? metadataRowCount(table, selection) : undefined;
+  if (count !== undefined) await result.rows.return();
   const usedKeys = new Set<string>();
   const outputColumns = result.columns.map(({ name, type }, index) => {
     let key = name;
@@ -141,7 +179,9 @@ async function executeTableQuery(
   const rows: Record<string, unknown>[] = [];
   const budget = new ResponseBudget(config.maxResponseBytes);
   let truncated = false;
-  for await (const row of result.rows) {
+  const rowsToRead = count === undefined ? result.rows : (async function* () { yield [count]; })();
+  for await (const row of rowsToRead) {
+    signal.throwIfAborted();
     if (rows.length === maxRows) {
       truncated = true;
       break;
@@ -192,9 +232,9 @@ function registerListNamespaces(
     {
       title: 'List namespaces',
       description: 'List namespaces in the configured Iceberg catalog.',
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         parent: namespaceSchema.default([]).describe('Parent namespace parts. Use an empty list for top-level namespaces.'),
-        limit: z.number().int().min(1).max(500).default(100).describe('Maximum number of namespaces to return.'),
+        limit: z.number().int().min(1).default(100).describe('Maximum number of namespaces to return, capped at 500.'),
         offset: offsetSchema,
       }),
       annotations: {
@@ -204,7 +244,8 @@ function registerListNamespaces(
         openWorldHint: true,
       },
     },
-    async ({ parent, limit, offset }, context) => toolResult(config, async () => {
+    async ({ parent, limit: requestedLimit, offset }, context) => toolResult(config, async () => {
+      const limit = Math.min(requestedLimit, 500);
       const signal = operationSignal(context.mcpReq.signal, config.timeoutMs);
       const catalog = await connection.get(signal);
       const { items: namespaces, nextOffset } = await catalogPage(catalog.iterateNamespaces(parent, {
@@ -227,9 +268,9 @@ function registerListTables(
     {
       title: 'List tables',
       description: 'List table identifiers in one Iceberg namespace.',
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         namespace: namespaceSchema.min(1).describe('Namespace parts, from top level to leaf.'),
-        limit: z.number().int().min(1).max(500).default(100).describe('Maximum number of tables to return.'),
+        limit: z.number().int().min(1).default(100).describe('Maximum number of tables to return, capped at 500.'),
         offset: offsetSchema,
       }),
       annotations: {
@@ -239,7 +280,8 @@ function registerListTables(
         openWorldHint: true,
       },
     },
-    async ({ namespace, limit, offset }, context) => toolResult(config, async () => {
+    async ({ namespace, limit: requestedLimit, offset }, context) => toolResult(config, async () => {
+      const limit = Math.min(requestedLimit, 500);
       const signal = operationSignal(context.mcpReq.signal, config.timeoutMs);
       const catalog = await connection.get(signal);
       const { items: tables, nextOffset } = await catalogPage(catalog.iterateTables(namespace, {
@@ -262,7 +304,7 @@ function registerDescribeTable(
     {
       title: 'Describe table',
       description: 'Return the schema, format version, partition spec, properties, and current snapshot for an Iceberg table.',
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         namespace: namespaceSchema.min(1).describe('Namespace parts, from top level to leaf.'),
         table: tableName.describe('Iceberg table name.'),
       }),
@@ -307,11 +349,12 @@ function registerReadTable(
     {
       title: 'Read table rows',
       description: 'Read a bounded set of rows from one Iceberg table. Choose columns to keep the result focused.',
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         namespace: namespaceSchema.min(1).describe('Namespace parts, from top level to leaf.'),
         table: tableName.describe('Iceberg table name.'),
         columns: z.array(z.string().min(1).max(255)).min(1).max(100).optional().describe('Top-level column names to return.'),
-        limit: z.number().int().min(1).max(config.maxResultRows).default(defaultLimit).describe('Maximum number of rows to return.'),
+        limit: rowLimitSchema,
+        maxRows: rowLimitSchema,
         ...selectionFields,
       }),
       annotations: {
@@ -321,7 +364,8 @@ function registerReadTable(
         openWorldHint: true,
       },
     },
-    async ({ namespace, table: name, columns, limit, snapshotId, ref }, context) => toolResult(config, async () => {
+    async ({ namespace, table: name, columns, limit: requestedLimit, maxRows, snapshotId, ref }, context) => toolResult(config, async () => {
+      const limit = rowLimit(requestedLimit, maxRows, defaultLimit, config.maxResultRows);
       const signal = operationSignal(context.mcpReq.signal, config.timeoutMs);
       const selection = snapshotSelection(snapshotId, ref);
       const catalog = await connection.get(signal);
@@ -360,11 +404,12 @@ function registerQueryTable(
     {
       title: 'Query table with SQL',
       description: 'Run a bounded, read-only SQL query against one selected Iceberg table. Refer to that table as lakehouse_table.',
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         namespace: namespaceSchema.min(1).describe('Namespace parts, from top level to leaf.'),
         table: tableName.describe('Iceberg table name.'),
         sql: z.string().trim().min(1).max(config.maxSqlLength).describe('Read-only SQL statement using lakehouse_table as the selected table.'),
-        maxRows: z.number().int().min(1).max(config.maxResultRows).default(defaultLimit).describe('Maximum number of result rows.'),
+        limit: rowLimitSchema,
+        maxRows: rowLimitSchema,
         ...selectionFields,
       }),
       annotations: {
@@ -374,7 +419,8 @@ function registerQueryTable(
         openWorldHint: true,
       },
     },
-    async ({ namespace, table: name, sql, maxRows, snapshotId, ref }, context) => toolResult(config, async () => {
+    async ({ namespace, table: name, sql, limit, maxRows: requestedRows, snapshotId, ref }, context) => toolResult(config, async () => {
+      const maxRows = rowLimit(limit, requestedRows, defaultLimit, config.maxResultRows);
       const signal = operationSignal(context.mcpReq.signal, config.timeoutMs);
       const selection = snapshotSelection(snapshotId, ref);
       const catalog = await connection.get(signal);
@@ -410,11 +456,11 @@ function registerReadMetadataTable(
     {
       title: 'Read Iceberg metadata',
       description: 'Inspect bounded rows from an Iceberg metadata table. File and manifest tables may require storage access.',
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         namespace: namespaceSchema.min(1).describe('Namespace parts, from top level to leaf.'),
         table: tableName.describe('Iceberg table name.'),
         metadataTable: metadataTableSchema.describe('Iceberg metadata table to read.'),
-        limit: z.number().int().min(1).max(config.maxResultRows).default(defaultLimit).describe('Maximum number of metadata rows to return.'),
+        limit: z.number().int().min(1).default(defaultLimit).describe('Maximum number of metadata rows to return, capped by the server.'),
         offset: offsetSchema,
       }),
       annotations: {
@@ -424,7 +470,8 @@ function registerReadMetadataTable(
         openWorldHint: true,
       },
     },
-    async ({ namespace, table: name, metadataTable, limit, offset }, context) => toolResult(config, async () => {
+    async ({ namespace, table: name, metadataTable, limit: requestedLimit, offset }, context) => toolResult(config, async () => {
+      const limit = Math.min(requestedLimit, config.maxResultRows);
       const signal = operationSignal(context.mcpReq.signal, config.timeoutMs);
       const catalog = await connection.get(signal);
       const id = tableIdentifier(namespace, name);
