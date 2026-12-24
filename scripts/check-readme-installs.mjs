@@ -107,7 +107,10 @@ function installConsumer(directory, packages, candidateVersion, coreInstall) {
   assert.equal(installed.version, candidateVersion, 'Unexpected candidate');
 }
 
-const temporary = mkdtempSync(join(tmpdir(), 'readme-installs-'));
+// Keep the consumer outside the checkout and off small system temp volumes.
+const scratch = process.env.TMPDIR || process.env.npm_config_cache || tmpdir();
+mkdirSync(scratch, { recursive: true });
+const temporary = mkdtempSync(join(scratch, 'readme-installs-'));
 try {
   // Use published siblings unless a release candidate is supplied.
   let report;
@@ -168,9 +171,10 @@ try {
     }
     for (const [mode, packages] of cases) {
       console.log(`Checking ${command} (${mode})`);
+      const directory = join(temporary, `${index}-${mode.replace(' ', '-')}`);
       try {
         installConsumer(
-          join(temporary, `${index}-${mode.replace(' ', '-')}`),
+          directory,
           packages,
           manifest.version,
           specifiers.length === 1 && specifiers[0].name === manifest.name,
@@ -188,6 +192,8 @@ try {
             console.error(String(error.stdout).slice(-2000));
           }
         }
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
       }
     }
   }

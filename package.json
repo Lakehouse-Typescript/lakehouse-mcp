@@ -13,6 +13,10 @@
   },
   "type": "module",
   "exports": {
+    ".": {
+      "types": "./dist/public.d.ts",
+      "default": "./dist/public.js"
+    },
     "./errors": {
       "types": "./dist/error-catalog.d.ts",
       "default": "./dist/error-catalog.js"

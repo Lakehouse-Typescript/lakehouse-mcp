@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { McpServer } from '@modelcontextprotocol/server';
 import { icebergSource, SqlSession, validateSqlLimits, type PlanStep } from 'iceberg-sql';
 import type { TableIdentifier } from 'iceberg-typescript/rest';
@@ -495,10 +496,58 @@ function registerReadMetadataTable(
 
 export function createServer(config: LakehouseMcpConfig): McpServer {
   const server = new McpServer(
-    { name: 'lakehouse-mcp', version: '0.2.0' },
+    { name: 'lakehouse-mcp', version: createRequire(import.meta.url)('../package.json').version },
     { maxToolInputElements: 2_000 },
   );
   const connection = new CatalogConnection(config);
+
+  const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
+  const target = { namespace: namespaceSchema.min(1), table: tableName };
+  server.registerTool('explain_query', {
+    title: 'Explain a table query',
+    description: 'Plan a restricted SQL statement against lakehouse_table and return its operator tree.',
+    inputSchema: z.strictObject({
+      ...target, ...selectionFields, sql: z.string().trim().min(1).max(config.maxSqlLength),
+    }),
+    annotations,
+  }, async ({ namespace, table, sql, snapshotId, ref }, context) => toolResult(config, async () => {
+    const signal = operationSignal(context.mcpReq.signal, config.timeoutMs);
+    const selection = snapshotSelection(snapshotId, ref);
+    const identifier = tableIdentifier(namespace, table);
+    const catalog = await connection.get(signal);
+    const loaded = await catalog.loadTable(identifier, { signal });
+    const session = restrictedSession(config, loaded, selection, config.maxSqlLength);
+    return { identifier, plan: await session.explain(sql, { signal }) };
+  })());
+
+  server.registerTool('compare_snapshots', {
+    title: 'Compare Iceberg snapshot totals',
+    description: 'Compare schema IDs and recorded file, row and byte totals. Deltas are to minus from.',
+    inputSchema: z.strictObject({ ...target, from: snapshotIdSchema, to: snapshotIdSchema }),
+    annotations,
+  }, async ({ namespace, table, from, to }, context) => toolResult(config, async () => {
+    const signal = operationSignal(context.mcpReq.signal, config.timeoutMs);
+    const identifier = tableIdentifier(namespace, table);
+    const catalog = await connection.get(signal);
+    const loaded = await catalog.loadTable(identifier, { signal });
+    const find = (id: string) => {
+      const snapshot = loaded.metadata.snapshots?.find(entry => String(entry['snapshot-id']) === id);
+      if (!snapshot) throw new Error(`Unknown snapshot ${id}`);
+      return snapshot;
+    };
+    const before = find(from);
+    const after = find(to);
+    const totals = ['total-records', 'total-data-files', 'total-delete-files', 'total-files-size'];
+    const total = (value: unknown) =>
+      typeof value === 'string' && /^\d{1,20}$/.test(value) ? BigInt(value) : null;
+    const changes = Object.fromEntries(totals.map(key => {
+      const start = total(before.summary?.[key]);
+      const end = total(after.summary?.[key]);
+      return [key, { from: start, to: end, delta: start === null || end === null ? null : end - start }];
+    }));
+    return { identifier, from, to, changes,
+      schemaId: { from: before['schema-id'] ?? null, to: after['schema-id'] ?? null } };
+  })());
 
   registerListNamespaces(server, config, connection);
   registerListTables(server, config, connection);

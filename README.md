@@ -34,11 +34,34 @@ For a local installation, run
 
 ```sh
 npm install lakehouse-mcp
+npx lakehouse-mcp --version
+npx lakehouse-mcp --help
 ```
+
+Both checks work before you configure a catalog. The core install supports REST
+catalogs. Add [provider packages](#optional-provider-packages) as needed.
+
+If npm reports a disk quota error (`EDQUOT` or Linux error `-122`), check the
+volume holding your project and the cache shown by `npm config get cache`.
+For projects under `/tmp`, try a project directory under your home folder
+with enough available space.
 
 See [catalog configuration](docs/configuration.md) for other authentication
 and storage options, and [table discovery](docs/tools.md#discover-a-table)
 for the first tool calls.
+
+### Embed the server
+
+```ts
+import { createServer, loadConfig } from "lakehouse-mcp";
+
+const server = createServer(loadConfig({
+  ICEBERG_CATALOG_URL: "https://catalog.example.com",
+}));
+```
+
+Connect the returned server to your MCP transport. Configuration can also be
+loaded from the process environment with `loadConfig()`.
 
 ## Guides
 

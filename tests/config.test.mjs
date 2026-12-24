@@ -162,3 +162,10 @@ test('numeric limits reject unsafe values and enforce their documented ranges', 
     /LAKEHOUSE_MCP_TIMEOUT_MS must be an integer from 100 to 300000/,
   );
 });
+
+test('S3 application credentials are lazy and require explicit opt-in', () => {
+  for (const mode of ['auto', 'remote-signing', 'vended-credentials', 'none']) {
+    const config = loadConfig(restEnvironment({ ICEBERG_ACCESS_DELEGATION: mode }));
+    assert.equal(typeof config.s3.credentials, mode === 'none' ? 'function' : 'undefined');
+  }
+});

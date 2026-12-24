@@ -132,7 +132,7 @@ test('publishes read-only tools over stdio', async () => {
   assert.deepEqual(client.getServerVersion(), { name: 'lakehouse-mcp', version: packageVersion });
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(({ name }) => name).sort(), [
-    'describe_table', 'list_namespaces', 'list_tables', 'query_table',
+    'compare_snapshots', 'describe_table', 'explain_query', 'list_namespaces', 'list_tables', 'query_table',
     'read_metadata_table', 'read_table',
   ]);
   for (const { annotations } of tools) {
@@ -429,4 +429,19 @@ test('meters candidate pairs and expanded rows through the MCP protocol', async 
   } finally {
     await limited.close();
   }
+});
+
+test('explains a historical query and compares recorded snapshot totals', async () => {
+  const explained = await call('explain_query', {
+    ...orders, snapshotId: firstSnapshot, sql: 'SELECT id FROM lakehouse_table WHERE id = 1',
+  });
+  assert.equal(explained.error, false, JSON.stringify(explained.data));
+  assert.ok(explained.data.plan.operator);
+  const current = await call('describe_table', orders);
+  const to = current.data.currentSnapshot['snapshot-id'];
+  const result = await call('compare_snapshots', { ...orders, from: firstSnapshot, to });
+  assert.equal(result.error, false, JSON.stringify(result.data));
+  const totals = result.data.changes['total-records'];
+  assert.deepEqual(totals, { from: '2', to: '3', delta: '1' });
+  assert.equal((await call('compare_snapshots', { ...orders, from: '-1', to })).error, true);
 });

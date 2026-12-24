@@ -16,7 +16,7 @@ export interface LakehouseMcpConfig {
   readonly oauth2?: RestOAuth2Options;
   readonly headers?: Record<string, string>;
   readonly accessDelegation?: RestAccessDelegation;
-  readonly s3?: Pick<RestS3Options, 'endpoint' | 'pathStyle' | 'region'>;
+  readonly s3?: Pick<RestS3Options, 'endpoint' | 'pathStyle' | 'region' | 'credentials'>;
   readonly gcs?: Pick<RestGcsOptions, 'endpoint' | 'token' | 'userProject'>;
   readonly azure?: Pick<RestAzureOptions, 'credentials'>;
   readonly allowLocalFileIO: boolean;
@@ -211,6 +211,26 @@ function createSecretRegistry(initialSecrets: readonly string[]) {
         }
       }
     },
+  };
+}
+
+function awsCredentials(remember: (secret: string) => void) {
+  const load = async () => (await import('@aws-sdk/credential-provider-node')).defaultProvider();
+  let provider: ReturnType<typeof load> | undefined;
+  return async () => {
+    try {
+      provider ??= load();
+      const credentials = await (await provider)();
+      remember(credentials.accessKeyId);
+      remember(credentials.secretAccessKey);
+      if (credentials.sessionToken) remember(credentials.sessionToken);
+      return credentials;
+    } catch (error) {
+      if (isMissingModule(error)) {
+        throw new Error('Install @aws-sdk/credential-provider-node to use AWS application credentials.');
+      }
+      throw new Error('AWS authentication could not obtain S3 credentials.');
+    }
   };
 }
 
@@ -533,7 +553,12 @@ export function loadConfig(environment: Environment = process.env): LakehouseMcp
     ...(oauth2 && { oauth2 }),
     ...(headers && { headers }),
     ...(delegation !== undefined && { accessDelegation: delegation }),
-    ...(useStorageProvider('s3') && { s3: s3Options }),
+    ...(useStorageProvider('s3') && {
+      s3: {
+        ...s3Options,
+        ...(delegation === false && { credentials: awsCredentials(secretRegistry.remember) }),
+      },
+    }),
     ...(useStorageProvider('gcs') && { gcs: {
       ...(gcsEndpoint && { endpoint: gcsEndpoint.href }),
       ...(gcsToken && { token: gcsToken }),

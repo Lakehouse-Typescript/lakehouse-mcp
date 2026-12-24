@@ -13,6 +13,8 @@ On this page
 | `list_tables` | A page of table identifiers in one namespace. |
 | `describe_table` | Schema, partition spec, properties, refs, and current snapshot. |
 | `read_table` | Bounded rows with optional columns, snapshot ID, or branch or tag. |
+| `explain_query` | Operator tree for the selected table and SQL, with optional `snapshotId` or `ref`. |
+| `compare_snapshots` | Schema IDs and changes in recorded row, file and byte totals. Pass `from` and `to` as snapshot ID strings. Missing totals yield `null`. Row totals describe data files before delete application. |
 | `query_table` | Bounded read-only SQL results from one selected table or snapshot. |
 | `read_metadata_table` | Iceberg metadata such as snapshots, refs, files, manifests, and partitions. |
 

@@ -83,7 +83,8 @@ storage credential directly. `ICEBERG_TOKEN` can hold a Microsoft Entra storage 
 for OneLake.
 
 Set `ICEBERG_ACCESS_DELEGATION=none` to omit the delegation header and use application
-credentials. Set it to `vended-credentials` or `remote-signing` to select a mode
+credentials. For S3, this mode uses the standard AWS credential chain through
+`@aws-sdk/credential-provider-node`. Set it to `vended-credentials` or `remote-signing` to select a mode
 explicitly; `auto` lets the Iceberg client choose the delegation modes supported by the
 selected provider. `ICEBERG_S3_ENDPOINT` and `ICEBERG_S3_PATH_STYLE` configure
 S3-compatible storage. `ICEBERG_GCS_ENDPOINT` configures a Google-compatible endpoint.
