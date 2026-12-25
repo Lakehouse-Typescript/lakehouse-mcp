@@ -51,7 +51,6 @@
     "dist/",
     "!dist/**/*.js.map",
     "README.md",
-    "CHANGELOG.md",
     "LICENSE"
   ],
   "engines": {

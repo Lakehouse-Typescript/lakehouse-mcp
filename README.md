@@ -6,7 +6,7 @@ Connect MCP clients to Apache Iceberg REST catalogs to discover tables, inspect
 snapshots, read rows, and run read-only SQL. The server uses
 `iceberg-typescript` for catalogs and `iceberg-sql` for queries.
 
-[Quick start](#quick-start) · [Guides](#guides) · [Development](#development) · [License](#license)
+[Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/FEATURES.md) · [Guides](#guides) · [Development](#development) · [License](#license)
 
 ## Quick start
 
