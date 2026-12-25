@@ -1,7 +1,7 @@
 {
   "name": "lakehouse-mcp",
   "version": "0.2.0",
-  "description": "Read-only Apache Iceberg discovery and query tools over MCP.",
+  "description": "Inspect Apache Iceberg tables and run read-only SQL with a TypeScript MCP server.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -31,7 +31,10 @@
     "mcp",
     "model-context-protocol",
     "data-lake",
-    "iceberg-rest-catalog"
+    "iceberg-rest-catalog",
+    "mcp-server",
+    "sql",
+    "typescript"
   ],
   "bin": {
     "lakehouse-mcp": "dist/index.js"
