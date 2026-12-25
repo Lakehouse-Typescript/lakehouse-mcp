@@ -87,6 +87,16 @@ npm install google-auth-library
 npm install @azure/identity
 ```
 
+## Public imports
+
+| Import | Use |
+| --- | --- |
+| `lakehouse-mcp` | Create a server from configuration |
+| `lakehouse-mcp/config` | `loadConfig` and `LakehouseMcpConfig` |
+| `lakehouse-mcp/server` | `createServer` for an embedded transport |
+| `lakehouse-mcp/errors` | Public error definitions |
+| `lakehouse-mcp/package.json` | Installed package metadata |
+
 ## Development
 
 ```sh

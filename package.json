@@ -13,6 +13,14 @@
   },
   "type": "module",
   "exports": {
+    "./config": {
+      "types": "./dist/config.d.ts",
+      "default": "./dist/config.js"
+    },
+    "./server": {
+      "types": "./dist/server.d.ts",
+      "default": "./dist/server.js"
+    },
     ".": {
       "types": "./dist/public.d.ts",
       "default": "./dist/public.js"
@@ -21,7 +29,7 @@
       "types": "./dist/error-catalog.d.ts",
       "default": "./dist/error-catalog.js"
     },
-    "./*": "./*"
+    "./package.json": "./package.json"
   },
   "sideEffects": false,
   "keywords": [
