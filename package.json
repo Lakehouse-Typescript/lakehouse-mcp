@@ -1,6 +1,6 @@
 {
   "name": "lakehouse-mcp",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Inspect Apache Iceberg tables and run read-only SQL with a TypeScript MCP server.",
   "license": "Apache-2.0",
   "repository": {
