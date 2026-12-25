@@ -20,12 +20,19 @@ export interface LakehouseMcpConfig {
   readonly gcs?: Pick<RestGcsOptions, 'endpoint' | 'token' | 'userProject'>;
   readonly azure?: Pick<RestAzureOptions, 'credentials'>;
   readonly allowLocalFileIO: boolean;
+  /** Operation deadline in milliseconds, 100–300,000. Defaults to 30,000. */
   readonly timeoutMs: number;
+  /** Returned rows per query, 1–5,000. Defaults to 500. */
   readonly maxResultRows: number;
+  /** Rows scanned per query, 1–5,000,000. Defaults to 100,000. */
   readonly maxScannedRows: number;
+  /** Join comparisons per query, 1–10,000,000. Defaults to 1,000,000. */
   readonly maxJoinComparisons: number;
+  /** Working memory in bytes, 1–256 MiB. Defaults to 32 MiB. */
   readonly maxWorkingMemoryBytes: number;
+  /** Response size in bytes, 1,024–10,000,000. Defaults to 1,000,000. */
   readonly maxResponseBytes: number;
+  /** SQL length in UTF-16 code units, 1,000–32,768. Defaults to 16,384. */
   readonly maxSqlLength: number;
   readonly secrets: readonly string[];
 }
