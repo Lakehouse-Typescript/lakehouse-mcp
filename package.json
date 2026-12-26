@@ -1,6 +1,6 @@
 {
   "name": "lakehouse-mcp",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Connect MCP clients to Apache Iceberg REST catalogs to discover tables, inspect snapshots, and run read-only SQL.",
   "license": "Apache-2.0",
   "repository": {
