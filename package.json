@@ -1,7 +1,7 @@
 {
   "name": "lakehouse-mcp",
   "version": "0.3.0",
-  "description": "Inspect Apache Iceberg tables and run read-only SQL with a TypeScript MCP server.",
+  "description": "Connect MCP clients to Apache Iceberg REST catalogs to discover tables, inspect snapshots, and run read-only SQL.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",

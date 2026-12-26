@@ -1,5 +1,7 @@
 # Lakehouse MCP features
 
+[Quick start](README.md#quick-start) · [lakehouse-mcp](README.md)
+
 ## Discover tables
 
 - Connect an MCP client to an Iceberg REST catalog and page through namespaces and tables.

@@ -1,10 +1,8 @@
-# lakehouse-mcp
+# Lakehouse MCP — Explore Apache Iceberg with SQL
 
-Node.js 22.15.0+ · [npm][lh-pkg] · [Ecosystem][lh-hub]
+Connect MCP clients to Apache Iceberg REST catalogs to discover tables, inspect snapshots, and run read-only SQL. The TypeScript server uses `iceberg-typescript` for catalog access and `iceberg-sql` to query rows.
 
-Connect MCP clients to Apache Iceberg REST catalogs to discover tables, inspect
-snapshots, read rows, and run read-only SQL. The server uses
-`iceberg-typescript` for catalogs and `iceberg-sql` for queries.
+Node.js 22.15.0+ · [`lakehouse-mcp` on npm][lh-pkg] · [Ecosystem][lh-hub]
 
 [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/FEATURES.md) · [Guides](#guides) · [Development](#development) · [License](#license)
 
