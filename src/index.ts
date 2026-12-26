@@ -16,6 +16,9 @@ For AWS Glue, set ICEBERG_CATALOG_TYPE=aws-glue.
 Configuration: https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/docs/configuration.md`);
 } else if (option === '--version' || option === '-v') {
   console.log(createRequire(import.meta.url)('../package.json').version);
+} else if (option !== undefined) {
+  console.error(`lakehouse-mcp: Unknown argument ${option}. Run lakehouse-mcp --help for usage.`);
+  process.exitCode = 2;
 } else {
   start();
 }
