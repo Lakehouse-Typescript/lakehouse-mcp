@@ -7,7 +7,7 @@ test('the package exposes a server factory without starting the CLI', () => {
     import { createServer, loadConfig } from 'lakehouse-mcp';
     if (typeof createServer !== 'function' || typeof loadConfig !== 'function') process.exit(1);
     const server = createServer(loadConfig({ ICEBERG_CATALOG_URL: 'http://localhost:8181' }));
-    await server.close();
+    await server[Symbol.asyncDispose]();
     process.stdout.write('imported');
   `], { cwd: new URL('..', import.meta.url), encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] });
   assert.equal(output, 'imported');

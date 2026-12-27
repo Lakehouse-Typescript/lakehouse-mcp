@@ -80,6 +80,10 @@ const server = createServer(loadConfig({
 Connect the returned server to your MCP transport. Configuration can also be
 loaded from the process environment with `loadConfig()`.
 
+In TypeScript, use `await using server = createServer(config)` inside the
+scope that owns the transport. Scope exit waits for `server.close()` even
+when the caller throws.
+
 ## Guides
 
 [Guide index](docs/index.md)

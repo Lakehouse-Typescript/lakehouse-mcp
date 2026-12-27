@@ -494,7 +494,7 @@ function registerReadMetadataTable(
   );
 }
 
-export function createServer(config: LakehouseMcpConfig): McpServer {
+export function createServer(config: LakehouseMcpConfig): McpServer & AsyncDisposable {
   const server = new McpServer(
     { name: 'lakehouse-mcp', version: createRequire(import.meta.url)('../package.json').version },
     { maxToolInputElements: 2_000 },
@@ -556,5 +556,5 @@ export function createServer(config: LakehouseMcpConfig): McpServer {
   registerQueryTable(server, config, connection);
   registerReadMetadataTable(server, config, connection);
 
-  return server;
+  return Object.assign(server, { [Symbol.asyncDispose]: () => server.close() });
 }
