@@ -136,6 +136,17 @@ Run `npm run test:readme-installs` to check the documented installations against
 published packages in clean temporary projects. The core install check starts
 the packed server and queries a REST catalog with cloud SDKs omitted.
 
+### Choose a count plan
+
+An unfiltered whole-table count can use the snapshot total when the delete
+counts are known to be zero. The planner fixtures compare that case with
+filtered queries and snapshots with incomplete delete statistics.
+
+```sh
+npm run build
+node --test tests/metadata-count.test.mjs
+```
+
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).
