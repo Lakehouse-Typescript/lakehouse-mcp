@@ -12,6 +12,8 @@
     "url": "https://github.com/Lakehouse-Typescript/lakehouse-mcp/issues"
   },
   "type": "module",
+  "main": "./dist/public.js",
+  "types": "./dist/public.d.ts",
   "exports": {
     "./config": {
       "types": "./dist/config.d.ts",

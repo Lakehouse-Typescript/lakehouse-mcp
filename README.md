@@ -4,11 +4,12 @@ Connect MCP clients to Apache Iceberg REST catalogs to discover tables, inspect 
 
 Node.js 22.15.0+ · [`lakehouse-mcp` on npm][lh-pkg] · [Ecosystem][lh-hub]
 
-[Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/FEATURES.md) · [Guides](#guides) · [Development](#development) · [License](#license)
+[Quick start](#quick-start) · [Provider packages](#optional-provider-packages) · [Features](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/FEATURES.md) · [Guides](#guides) · [Development](#development) · [License](#license)
 
 ## Quick start
 
-Use Node.js 22.15 or later. Add this stdio server to your MCP client's
+With Node.js 22.15 or later, you can [check the installation](#check-the-local-installation)
+before connecting to a catalog. Add this stdio server to your MCP client's
 configuration, replacing the catalog URL, warehouse, and token with your
 read-only catalog settings.
 
@@ -146,7 +147,7 @@ the packed server and queries a REST catalog with cloud SDKs omitted.
 
 An unfiltered whole-table count can use the snapshot total when the delete
 counts are known to be zero. The planner fixtures compare that case with
-filtered queries and snapshots with incomplete delete statistics.
+filtered queries and snapshots that record only some delete statistics.
 
 ```sh
 npm run build
