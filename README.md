@@ -38,6 +38,13 @@ Call `list_namespaces` with `{"limit":20}`. If the response includes the
 as `offset` to fetch the next page. Start with a small page to keep the
 response short while you explore a large catalog.
 
+Once you find a table, call `describe_table` with its namespace and name.
+For example, use `{"namespace":["analytics"],"table":"events"}` to inspect
+the schema and current snapshot. To count rows, pass the same two fields
+and `"sql":"SELECT COUNT(*) FROM lakehouse_table"` to `query_table`.
+The server can use snapshot totals when the metadata establishes an exact
+count. Filtered queries read the selected data.
+
 ### Check the local installation
 
 For a local installation, run
