@@ -22,10 +22,14 @@ Every exposed tool is read-only. SQL runs in a restricted session that can see o
 table selected for that call. The server applies result row, scanned row, memory,
 response size, SQL length, and time limits.
 
-Listing and metadata tools return `nextOffset` when another page is available. Pass it
-as `offset` on the next call. Pages follow the catalog or table's ordering and reflect
-changes made between calls. The maximum supported offset is 1,000,000. Later pages scan
-past earlier entries.
+`list_namespaces`, `list_tables`, and `read_metadata_table` return as many complete
+entries as the requested limit and response byte budget allow. Pass `nextOffset` as
+`offset` on the next call, even when `count` is smaller than the requested limit.
+Stop when `nextOffset` is `null`. If the first entry cannot fit, the tool returns a
+size error. Increase `LAKEHOUSE_MCP_MAX_RESPONSE_BYTES` to read that entry.
+
+Pages follow the catalog or table's ordering and reflect changes made between calls.
+The maximum supported offset is 1,000,000. Later pages scan past earlier entries.
 
 Row and SQL results include `truncated` when more rows matched than the requested limit.
 Use SQL `ORDER BY` when row order matters. Iceberg table scans can return rows in any

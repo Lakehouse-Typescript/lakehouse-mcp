@@ -51,6 +51,8 @@ async function call(name, args = {}, connection = client) {
 
 const orders = { namespace: ['analytics'], table: 'orders' };
 const longColumns = Array.from({ length: 6 }, (_, index) => `column_${index}_${'x'.repeat(170)}`);
+const catalogNames = Array.from({ length: 250 }, (_, index) => `daily_"${index}"_東京🚀`);
+let listingRequests = 0;
 
 before(async () => {
   directory = await mkdtemp(join(tmpdir(), 'lakehouse-mcp-test-'));
@@ -91,6 +93,12 @@ before(async () => {
     let body;
     if (pathname === '/v1/config') {
       body = { defaults: {}, overrides: {} };
+    } else if (pathname === '/v1/namespaces/large/tables' || searchParams.get('parent') === 'large') {
+      listingRequests++;
+      const { items, next } = page(catalogNames, searchParams);
+      body = pathname.endsWith('/tables')
+        ? { identifiers: items.map((name) => ({ namespace: ['large'], name })), 'next-page-token': next }
+        : { namespaces: items.map((name) => ['large', name]), 'next-page-token': next };
     } else if (pathname === '/v1/namespaces') {
       const parent = searchParams.get('parent');
       const names = parent === 'analytics'
@@ -155,6 +163,60 @@ test('pages through namespaces and tables, including nested namespaces', async (
   const tables = await call('list_tables', { namespace: ['analytics'], limit: 1, offset: 1 });
   assert.equal(tables.data.tables[0].name, 'events');
   assert.equal(tables.data.nextOffset, 2);
+});
+
+test('fetches skipped entries and the lookahead in bounded REST batches', async () => {
+  for (const [name, args, field] of [
+    ['list_tables', { namespace: ['large'] }, 'tables'],
+    ['list_namespaces', { parent: ['large'] }, 'namespaces'],
+  ]) {
+    listingRequests = 0;
+    const result = await call(name, { ...args, offset: 200, limit: 1 });
+    assert.equal(result.error, false);
+    assert.equal(result.data.nextOffset, 201);
+    const [item] = result.data[field];
+    assert.equal(item.name ?? item[1], catalogNames[200]);
+    assert.equal(listingRequests, 3);
+
+    listingRequests = 0;
+    const first = await call(name, { ...args, limit: 1 });
+    assert.equal(first.data.nextOffset, 1);
+    assert.equal(listingRequests, 1);
+  }
+});
+
+test('returns complete, resumable pages within the serialized byte budget', async () => {
+  const small = await connectClient({ LAKEHOUSE_MCP_MAX_RESPONSE_BYTES: '1024' });
+  try {
+    for (const [name, args, field, start] of [
+      ['list_tables', { namespace: ['large'] }, 'tables', 230],
+      ['list_namespaces', { parent: ['large'] }, 'namespaces', 230],
+      ['read_metadata_table', { ...orders, metadataTable: 'refs' }, 'rows', 0],
+    ]) {
+      const full = await call(name, { ...args, offset: start });
+      assert.equal(full.error, false);
+      const collected = [];
+      let offset = start;
+      while (offset !== null) {
+        const response = await small.callTool({ name, arguments: { ...args, offset } });
+        assert.notEqual(response.isError, true, JSON.stringify(response));
+        assert.ok(Buffer.byteLength(JSON.stringify(response)) <= 1024);
+        const data = response.structuredContent;
+        assert.deepEqual(JSON.parse(response.content[0].text), data);
+        assert.equal(data.count, data[field].length);
+        assert.ok(data.count > 0);
+        collected.push(...data[field]);
+        offset = data.nextOffset;
+        assert.equal(offset, collected.length < full.data.count ? start + collected.length : null);
+      }
+      assert.deepEqual(collected, full.data[field]);
+    }
+    const oversized = await call('read_metadata_table', { ...orders, metadataTable: 'snapshots' }, small);
+    assert.equal(oversized.error, true);
+    assert.match(oversized.data.error, /response budget.*LAKEHOUSE_MCP_MAX_RESPONSE_BYTES/);
+  } finally {
+    await small.close();
+  }
 });
 
 test('describes the table and redacts sensitive metadata properties', async () => {

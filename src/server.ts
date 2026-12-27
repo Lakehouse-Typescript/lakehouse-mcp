@@ -1,11 +1,12 @@
 import { createRequire } from 'node:module';
-import { McpServer } from '@modelcontextprotocol/server';
+import { McpServer, type CallToolResult } from '@modelcontextprotocol/server';
 import { icebergSource, SqlSession, validateSqlLimits, type PlanStep } from 'iceberg-sql';
 import type { TableIdentifier } from 'iceberg-typescript/rest';
 import * as z from 'zod/v4';
 import type { LakehouseMcpConfig } from './config.js';
 import { CatalogConnection } from './catalog.js';
 import { errorResult, ResponseBudget, successResult } from './format.js';
+import { listingOptions, maxOffset, pageResult } from './pagination.js';
 import { sqlJsonValue } from './sql-values.js';
 import { isWholeTableCount, metadataRowCount } from './metadata-count.js';
 import type { RestTable } from 'iceberg-typescript/rest';
@@ -27,9 +28,8 @@ const selectionFields = {
   snapshotId: snapshotIdSchema.optional().describe('Exact snapshot ID as a decimal string.'),
   ref: z.string().min(1).max(255).optional().describe('Iceberg branch or tag name.'),
 };
-const maxOffset = 1_000_000;
 const offsetSchema = z.number().int().min(0).max(maxOffset).default(0)
-  .describe('Number of entries to skip. Use nextOffset from the previous result.');
+  .describe('Number of entries to skip. Follow nextOffset until null, even if the page has fewer entries than requested.');
 const rowLimitSchema = z.number().int().min(1).optional()
   .describe('Maximum number of rows to return, capped by the server.');
 const sensitiveMetadataKey = /secret|token|password|credential|private[-_]?key|(?:access|api)[-_]?key|authorization|cookie|sas(?:[-_]?token)?|signature/i;
@@ -63,17 +63,19 @@ function tableIdentifier(namespace: readonly string[], name: string): TableIdent
   return { namespace: [...namespace], name };
 }
 
-function toolResult<T>(
+async function withToolErrors(
   config: LakehouseMcpConfig,
-  operation: () => Promise<T>,
-) {
-  return async () => {
-    try {
-      return successResult(await operation(), config.maxResponseBytes);
-    } catch (error) {
-      return errorResult(error, config.secrets, config.maxResponseBytes);
-    }
-  };
+  operation: () => Promise<CallToolResult>,
+): Promise<CallToolResult> {
+  try {
+    return await operation();
+  } catch (error) {
+    return errorResult(error, config.secrets, config.maxResponseBytes);
+  }
+}
+
+function toolResult(config: LakehouseMcpConfig, operation: () => Promise<unknown>) {
+  return withToolErrors(config, async () => successResult(await operation(), config.maxResponseBytes));
 }
 
 function restrictedSession(
@@ -117,33 +119,6 @@ function rowLimit(limit: number | undefined, maxRows: number | undefined, fallba
     throw new Error('Choose either limit or maxRows.');
   }
   return Math.min(limit ?? maxRows ?? fallback, cap);
-}
-
-function nextPageOffset(offset: number, count: number): number {
-  const next = offset + count;
-  if (next > maxOffset) {
-    throw new Error(`The next page exceeds the maximum offset of ${maxOffset}. Narrow the selection.`);
-  }
-  return next;
-}
-
-async function catalogPage<T>(
-  source: AsyncIterable<T>,
-  offset: number,
-  limit: number,
-  signal: AbortSignal,
-) {
-  const items: T[] = [];
-  let index = 0;
-  for await (const item of source) {
-    signal.throwIfAborted();
-    if (index++ < offset) continue;
-    if (items.length === limit) {
-      return { items, nextOffset: nextPageOffset(offset, items.length) };
-    }
-    items.push(item);
-  }
-  return { items, nextOffset: null };
 }
 
 async function executeTableQuery(
@@ -245,17 +220,18 @@ function registerListNamespaces(
         openWorldHint: true,
       },
     },
-    async ({ parent, limit: requestedLimit, offset }, context) => toolResult(config, async () => {
+    async ({ parent, limit: requestedLimit, offset }, context) => withToolErrors(config, async () => {
       const limit = Math.min(requestedLimit, 500);
       const signal = operationSignal(context.mcpReq.signal, config.timeoutMs);
       const catalog = await connection.get(signal);
-      const { items: namespaces, nextOffset } = await catalogPage(catalog.iterateNamespaces(parent, {
-        limit: offset + limit + 1,
-        pageSize: Math.min(limit, 100),
-        signal,
-      }), offset, limit, signal);
-      return { namespaces, count: namespaces.length, nextOffset };
-    })(),
+      return pageResult(
+        catalog.iterateNamespaces(parent, listingOptions(offset, limit, signal)),
+        {
+          field: 'namespaces',
+          offset, limit, signal, maxBytes: config.maxResponseBytes,
+        },
+      );
+    }),
   );
 }
 
@@ -281,17 +257,18 @@ function registerListTables(
         openWorldHint: true,
       },
     },
-    async ({ namespace, limit: requestedLimit, offset }, context) => toolResult(config, async () => {
+    async ({ namespace, limit: requestedLimit, offset }, context) => withToolErrors(config, async () => {
       const limit = Math.min(requestedLimit, 500);
       const signal = operationSignal(context.mcpReq.signal, config.timeoutMs);
       const catalog = await connection.get(signal);
-      const { items: tables, nextOffset } = await catalogPage(catalog.iterateTables(namespace, {
-        limit: offset + limit + 1,
-        pageSize: Math.min(limit, 100),
-        signal,
-      }), offset, limit, signal);
-      return { namespace, tables, count: tables.length, nextOffset };
-    })(),
+      return pageResult(
+        catalog.iterateTables(namespace, listingOptions(offset, limit, signal)),
+        {
+          field: 'tables', extra: { namespace },
+          offset, limit, signal, maxBytes: config.maxResponseBytes,
+        },
+      );
+    }),
   );
 }
 
@@ -335,7 +312,7 @@ function registerDescribeTable(
         })(),
         refs: loaded.refs(),
       };
-    })(),
+    }),
   );
 }
 
@@ -390,7 +367,7 @@ function registerReadTable(
         ...result,
         limit,
       };
-    })(),
+    }),
   );
 }
 
@@ -442,7 +419,7 @@ function registerQueryTable(
         ...result,
         maxRows,
       };
-    })(),
+    }),
   );
 }
 
@@ -471,26 +448,20 @@ function registerReadMetadataTable(
         openWorldHint: true,
       },
     },
-    async ({ namespace, table: name, metadataTable, limit: requestedLimit, offset }, context) => toolResult(config, async () => {
+    async ({ namespace, table: name, metadataTable, limit: requestedLimit, offset }, context) => withToolErrors(config, async () => {
       const limit = Math.min(requestedLimit, config.maxResultRows);
       const signal = operationSignal(context.mcpReq.signal, config.timeoutMs);
       const catalog = await connection.get(signal);
       const id = tableIdentifier(namespace, name);
-      const rows: unknown[] = [];
-      const budget = new ResponseBudget(config.maxResponseBytes);
-      let index = 0;
-      let nextOffset: number | null = null;
-      for await (const row of catalog.scanMetadata(id, metadataTable, { signal })) {
-        signal.throwIfAborted();
-        if (index++ < offset) continue;
-        if (rows.length === limit) {
-          nextOffset = nextPageOffset(offset, rows.length);
-          break;
-        }
-        rows.push(budget.add(redactMetadataRow(row)));
-      }
-      return { identifier: id, metadataTable, rows, count: rows.length, limit, nextOffset };
-    })(),
+      return pageResult(
+        catalog.scanMetadata(id, metadataTable, { signal }),
+        {
+          field: 'rows', extra: { identifier: id, metadataTable, limit },
+          mapItem: redactMetadataRow,
+          offset, limit, signal, maxBytes: config.maxResponseBytes,
+        },
+      );
+    }),
   );
 }
 
@@ -518,7 +489,7 @@ export function createServer(config: LakehouseMcpConfig): McpServer {
     const loaded = await catalog.loadTable(identifier, { signal });
     const session = restrictedSession(config, loaded, selection, config.maxSqlLength);
     return { identifier, plan: await session.explain(sql, { signal }) };
-  })());
+  }));
 
   server.registerTool('compare_snapshots', {
     title: 'Compare Iceberg snapshot totals',
@@ -547,7 +518,7 @@ export function createServer(config: LakehouseMcpConfig): McpServer {
     }));
     return { identifier, from, to, changes,
       schemaId: { from: before['schema-id'] ?? null, to: after['schema-id'] ?? null } };
-  })());
+  }));
 
   registerListNamespaces(server, config, connection);
   registerListTables(server, config, connection);

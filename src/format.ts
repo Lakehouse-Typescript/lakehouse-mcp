@@ -4,7 +4,7 @@ import { ResponseSizeError } from './error-definitions.js';
 
 export { ResponseSizeError } from './error-definitions.js';
 
-function jsonValue(value: unknown, seen: WeakSet<object>): unknown {
+export function jsonValue(value: unknown, seen = new WeakSet<object>()): unknown {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') {
     return value;
   }
@@ -73,7 +73,7 @@ export class ResponseBudget {
   }
 
   add<T>(value: T): T {
-    const json = JSON.stringify(jsonValue(value, new WeakSet()));
+    const json = JSON.stringify(jsonValue(value));
     this.#bytes += Buffer.byteLength(json, 'utf8');
     if (this.#bytes > this.#maxBytes) {
       throw new ResponseSizeError(this.#maxBytes);
@@ -82,16 +82,18 @@ export class ResponseBudget {
   }
 }
 
-export function successResult(data: unknown, maxBytes: number): CallToolResult {
-  const structuredContent = asRecord(jsonValue(data, new WeakSet()));
+export function fitResult(structuredContent: Record<string, unknown>, maxBytes: number): CallToolResult | undefined {
   const text = JSON.stringify(structuredContent, null, 2);
   const response = {
     content: [{ type: 'text' as const, text }],
     structuredContent,
   };
-  if (Buffer.byteLength(JSON.stringify(response), 'utf8') > maxBytes) {
-    throw new ResponseSizeError(maxBytes);
-  }
+  return Buffer.byteLength(JSON.stringify(response), 'utf8') <= maxBytes ? response : undefined;
+}
+
+export function successResult(data: unknown, maxBytes: number): CallToolResult {
+  const response = fitResult(asRecord(jsonValue(data)), maxBytes);
+  if (!response) throw new ResponseSizeError(maxBytes);
   return response;
 }
 
