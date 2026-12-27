@@ -116,6 +116,12 @@ npm install @azure/identity
 | `lakehouse-mcp/errors` | Public error definitions |
 | `lakehouse-mcp/package.json` | Installed package metadata |
 
+## Narrow caught errors
+
+Import `isResponseSizeError` from `lakehouse-mcp/errors`.
+`isResponseSizeError(error)` narrows a caught value to `ResponseSizeError`.
+This identifies responses that exceed the configured byte budget.
+
 ## Development
 
 ```sh

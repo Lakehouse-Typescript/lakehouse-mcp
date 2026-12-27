@@ -6,3 +6,7 @@ export class ResponseSizeError extends Error {
     this.name = 'ResponseSizeError';
   }
 }
+
+export function isResponseSizeError(error: unknown): error is ResponseSizeError {
+  return error instanceof ResponseSizeError;
+}
