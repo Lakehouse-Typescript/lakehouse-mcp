@@ -30,6 +30,16 @@ read-only catalog settings.
 
 Use your client's secret store for the token when available.
 
+### Find a table
+
+Call `list_namespaces` with `{"limit":20}`. If the response includes the
+`analytics` namespace, call `list_tables` with
+`{"namespace":["analytics"],"limit":20}`. Pass the returned `nextOffset`
+as `offset` to fetch the next page. Start with a small page to keep the
+response short while you explore a large catalog.
+
+### Check the local installation
+
 For a local installation, run
 
 ```sh
