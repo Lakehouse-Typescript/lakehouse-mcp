@@ -105,6 +105,7 @@ export class CatalogConnection {
       accessDelegation,
     } = this.#config;
     const common = {
+      ...(this.#config.catalogFetch && { fetch: this.#config.catalogFetch }),
       ...(warehouse && { warehouse }),
       ...(headers && { headers }),
       ...(s3 && { s3 }),

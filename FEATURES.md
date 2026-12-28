@@ -14,7 +14,8 @@
 
 ## Explore queries
 
-- Inspect logical inserts, deletes and paired update images between saved snapshots.
+- Inspect logical inserts, deletes and paired update images between saved snapshots. Append-only ranges can read just the added files.
+- [Inspect partitions and estimate scan costs](docs/tools.md#inspect-partitions-and-estimate-scan-cost) with file counts, byte totals, and data rows at a pinned snapshot.
 - Join two pinned tables with read-only SQL and preview the operator tree.
 - Configure cloud storage access separately from the MCP server entry point.
 

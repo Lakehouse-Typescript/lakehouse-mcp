@@ -6,6 +6,37 @@ Node.js 22.15+ · [`lakehouse-mcp` on npm](https://www.npmjs.com/package/lakehou
 
 ## Quick start
 
+### Try the offline demo
+
+Start the server with `npx lakehouse-mcp --demo` from an MCP client. For a
+client that reads JSON configuration, add this entry and connect.
+
+```json
+{
+  "mcpServers": {
+    "lakehouse-demo": { "command": "npx", "args": ["--yes", "lakehouse-mcp", "--demo"] }
+  }
+}
+```
+
+Ask the client to list the tables in `analytics`, then call `query_table`
+with these arguments.
+
+```json
+{
+  "namespace": ["analytics"],
+  "table": "orders",
+  "sql": "SELECT store_id, SUM(cents) AS sales FROM lakehouse_table GROUP BY store_id ORDER BY sales DESC"
+}
+```
+
+Store 2 leads with 3,300 cents, followed by store 1 with 2,500. Compare the two
+snapshots of `orders` to find the 1,500-cent sale that changed the lead.
+`analytics.stores` maps the IDs to Berlin and Oslo. The demo uses an isolated
+in-process catalog and temporary Iceberg files that it removes on exit.
+
+### Connect your catalog
+
 Install the server and check its version and options before connecting to a catalog.
 
 ```sh

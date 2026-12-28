@@ -146,7 +146,7 @@ test('publishes read-only tools over stdio', async () => {
   assert.deepEqual(client.getServerVersion(), { name: 'lakehouse-mcp', version: packageVersion });
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(({ name }) => name).sort(), [
-    'compare_snapshots', 'describe_table', 'explain_query', 'list_namespaces', 'list_tables', 'query_table',
+    'compare_snapshots', 'describe_table', 'explain_query', 'inspect_partitions', 'list_namespaces', 'list_tables', 'query_table',
     'read_metadata_table', 'read_snapshot_changes', 'read_table',
   ]);
   for (const { annotations } of tools) {
@@ -549,4 +549,37 @@ test('shares scan, comparison, response and timeout budgets across the new reads
   } finally {
     await short.close();
   }
+});
+
+test('reads a one-record append when both snapshots exceed the row budget', async () => {
+  const limited = await connectClient({ LAKEHOUSE_MCP_MAX_SCANNED_ROWS: '1' });
+  try {
+    const to = (await call('describe_table', orders)).data.currentSnapshot['snapshot-id'];
+    const result = await call('read_snapshot_changes', {
+      ...orders, from: firstSnapshot, to, columns: ['id'], identifierColumns: ['id'],
+    }, limited);
+    assert.equal(result.error, false, JSON.stringify(result.data));
+    assert.deepEqual(result.data.rows, [{ type: 'INSERT', row: { id: '3' }, ordinal: 0, snapshotId: to }]);
+    assert.equal(result.data.nextOffset, null);
+  } finally {
+    await limited.close();
+  }
+});
+
+test('inspects pinned partitions and estimates query costs from metadata', async () => {
+  const parts = await call('inspect_partitions', { ...orders, ref: 'baseline' });
+  assert.equal(parts.error, false, JSON.stringify(parts.data));
+  assert.equal(parts.data.snapshotId, firstSnapshot);
+  assert.equal(parts.data.rows[0].record_count, '2');
+  assert.ok(BigInt(parts.data.rows[0].averageDataFileBytes) > 0n);
+  const filtered = await call('inspect_partitions', { ...orders, snapshotId: firstSnapshot, minFiles: 2 });
+  assert.deepEqual(filtered.data.rows, []);
+  const plan = await call('explain_query', { ...orders, ref: 'baseline', sql: 'SELECT id FROM lakehouse_table' });
+  assert.equal(plan.data.cost.estimatedRows, '2', JSON.stringify(plan.data));
+  assert.equal(plan.data.cost.inputs[0].snapshotId, firstSnapshot);
+  const count = await call('explain_query', { ...orders, sql: 'SELECT count(*) FROM lakehouse_table' });
+  assert.equal(count.data.cost.basis, 'metadata_only');
+  assert.equal(count.data.cost.estimatedBytes, '0');
+  const join = await call('explain_query', { ...orders, secondTable, sql: joinSql });
+  assert.equal(join.data.cost.estimatedRows, '5', JSON.stringify(join.data));
 });

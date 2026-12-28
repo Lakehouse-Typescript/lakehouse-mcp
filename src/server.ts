@@ -5,7 +5,9 @@ import type { TableIdentifier } from 'iceberg-typescript/rest';
 import * as z from 'zod/v4';
 import type { LakehouseMcpConfig } from './config.js';
 import { basicJoin, pinPair, registerPair, type Pair } from './pinned.js';
-import { checkChangeRange } from './snapshot-changes.js';
+import { selectSnapshot } from 'iceberg-typescript/metadata';
+import { estimateCost } from './query-cost.js';
+import { checkChangeRange, scanChangeRange } from './snapshot-changes.js';
 import { CatalogConnection } from './catalog.js';
 import { errorResult, ResponseBudget, successResult } from './format.js';
 import { sqlJsonValue } from './sql-values.js';
@@ -522,7 +524,7 @@ export function createServer(config: LakehouseMcpConfig): McpServer & AsyncDispo
   const target = { namespace: namespaceSchema.min(1), table: tableName };
   server.registerTool('explain_query', {
     title: 'Explain a table query',
-    description: 'Plan a restricted SQL statement against lakehouse_table and return its operator tree.',
+    description: 'Plan a restricted SQL statement and estimate data rows and bytes from snapshot totals before pruning.',
     inputSchema: z.strictObject({
       ...target, ...selectionFields, secondTable: secondTableField, sql: z.string().trim().min(1).max(config.maxSqlLength),
     }),
@@ -535,8 +537,48 @@ export function createServer(config: LakehouseMcpConfig): McpServer & AsyncDispo
     const loaded = await catalog.loadTable(identifier, { signal });
     const pair = secondTable && await pinPair(catalog, loaded, selection, secondTable, signal);
     const session = restrictedSession(config, loaded, selection, config.maxSqlLength, pair);
-    return { identifier, ...pair?.response, plan: await session.explain(sql, { signal }) };
+    const plan = await session.explain(sql, { signal });
+    return { identifier, ...pair?.response, plan, cost: estimateCost(loaded, selection, pair, plan, sql, config.maxScannedRows) };
   })());
+
+  server.registerTool('inspect_partitions', {
+    title: 'Inspect Iceberg partitions',
+    description: 'Inspect partition values, data and delete counts, and average file size at a pinned snapshot.',
+    inputSchema: z.strictObject({
+      ...target, ...selectionFields, specId: z.number().int().nonnegative().optional(),
+      minFiles: z.number().int().nonnegative().default(0), offset: offsetSchema, limit: rowLimitSchema,
+    }),
+    annotations,
+  }, async ({ namespace, table, snapshotId, ref, specId, minFiles, offset, limit: requested }, context) =>
+    toolResult(config, async () => {
+      const limit = rowLimit(requested, undefined, 100, config.maxResultRows);
+      const signal = operationSignal(context.mcpReq.signal, config.timeoutMs);
+      const catalog = await connection.get(signal);
+      const identifier = tableIdentifier(namespace, table);
+      const loaded = await catalog.loadTable(identifier, { signal });
+      const snapshot = selectSnapshot(loaded.metadata, snapshotSelection(snapshotId, ref));
+      const pinned = snapshot?.['snapshot-id'] ?? null;
+      const rows: unknown[] = [];
+      const budget = new ResponseBudget(config.maxResponseBytes);
+      let examined = 0, matched = 0;
+      let nextOffset: number | null = null;
+      if (pinned !== null) {
+        for await (const row of catalog.scanMetadata(identifier, 'partitions', { snapshotId: pinned, signal })) {
+          signal.throwIfAborted();
+          if (++examined > config.maxScannedRows) throw new Error('Partition scan exceeds the scanned row limit.');
+          if ((specId !== undefined && row.spec_id !== specId) || row.file_count < minFiles) continue;
+          if (matched++ < offset) continue;
+          if (rows.length === limit) {
+            nextOffset = nextPageOffset(offset, rows.length);
+            break;
+          }
+          rows.push(budget.add({
+            ...row, averageDataFileBytes: row.file_count ? row.total_data_file_size_in_bytes / BigInt(row.file_count) : null,
+          }));
+        }
+      }
+      return { identifier, snapshotId: pinned, rows, count: rows.length, nextOffset };
+    })());
 
   const changeColumns = z.array(tableName).min(1).max(100)
     .refine((names) => new Set(names).size === names.length, 'Choose distinct top-level columns.');
@@ -558,7 +600,7 @@ export function createServer(config: LakehouseMcpConfig): McpServer & AsyncDispo
       const loaded = await catalog.loadTable(identifier, { signal });
       const fromSnapshotExclusive = BigInt(from);
       const toSnapshot = BigInt(to);
-      checkChangeRange(loaded, fromSnapshotExclusive, toSnapshot, config, signal);
+      const appends = checkChangeRange(loaded, fromSnapshotExclusive, toSnapshot, config, signal);
       const fields = new Map(loaded.schema.fields.map((field) => [field.name, field]));
       for (const name of columns ?? []) {
         if (!fields.has(name)) throw new Error('Choose top-level columns in the table schema.');
@@ -572,17 +614,10 @@ export function createServer(config: LakehouseMcpConfig): McpServer & AsyncDispo
       let seen = 0;
       const bytes = config.maxWorkingMemoryBytes;
       if (fromSnapshotExclusive !== toSnapshot) {
-        for await (const change of catalog.scanChanges(identifier, {
-          fromSnapshotExclusive, toSnapshot, mode: 'logical', signal,
-          ...(columns && { columns: columns.map((name) => [name]) }),
-          ...(identifierColumns && { identifierColumns: identifierColumns.map((name) => [name]), computeUpdates: true }),
-          limit: offset + limit + 1, fileConcurrency: 1, rowGroupConcurrency: 1,
-          readLimits: {
-            inFlightReadBytes: bytes, equalityDeleteKeyBytes: bytes, parquetFooterBytes: bytes,
-            parquetStoredPageBytes: bytes, parquetDecodedPageBytes: bytes, avroDecodedBlockBytes: bytes,
-            orcDecodedStreamBytes: bytes, puffinBlobBytes: bytes,
-          },
-        })) {
+        for await (const change of scanChangeRange(
+          catalog, identifier, fromSnapshotExclusive, toSnapshot, appends,
+          columns, identifierColumns, offset + limit + 1, bytes, signal,
+        )) {
           signal.throwIfAborted();
           if (++seen > config.maxScannedRows) throw new Error('Change scan exceeds the scanned row limit.');
           if (seen <= offset) continue;

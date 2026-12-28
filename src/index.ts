@@ -8,24 +8,27 @@ import { createServer } from './server.js';
 
 const option = process.argv[2];
 if (option === '--help' || option === '-h') {
-  console.log(`Usage: lakehouse-mcp [--help | --version]
+  console.log(`Usage: lakehouse-mcp [--demo | --help | --version]
 
 Start the MCP server over stdio. For REST catalogs, set ICEBERG_CATALOG_URL.
 For AWS Glue, set ICEBERG_CATALOG_TYPE=aws-glue.
+Use --demo for a temporary offline catalog with analytics.orders and analytics.stores.
 
 Configuration: https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/docs/configuration.md`);
 } else if (option === '--version' || option === '-v') {
   console.log(createRequire(import.meta.url)('../package.json').version);
-} else if (option !== undefined) {
-  console.error(`lakehouse-mcp: Unknown argument ${option}. Run lakehouse-mcp --help for usage.`);
+} else if (option !== undefined && (option !== '--demo' || process.argv.length !== 3)) {
+  console.error(`lakehouse-mcp: Unknown argument ${option === '--demo' ? process.argv[3] : option}. Run lakehouse-mcp --help for usage.`);
   process.exitCode = 2;
 } else {
-  start();
+  await start();
 }
 
-function start() {
+async function start() {
   try {
-    const config = loadConfig();
+    const config = option === '--demo'
+      ? await (await import('./demo.js')).demoConfig()
+      : loadConfig();
     serveStdio(
       () => createServer(config),
       {

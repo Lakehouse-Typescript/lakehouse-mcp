@@ -6,6 +6,7 @@ On this page
 - [Read a saved version](#read-a-saved-version)
 - [Read data produced by Flink and Tableflow](#read-data-produced-by-flink-and-tableflow)
 - [Inspect changed rows](#inspect-changed-rows)
+- [Inspect partitions and estimate scan cost](#inspect-partitions-and-estimate-scan-cost)
 - [Query a table](#query-a-table)
 - [Join two snapshots](#join-two-snapshots)
 
@@ -15,7 +16,8 @@ On this page
 | `list_tables` | A page of table identifiers in one namespace. |
 | `describe_table` | Schema, partition spec, properties, refs, and current snapshot. |
 | `read_table` | Bounded rows with optional columns, snapshot ID, or branch or tag. |
-| `explain_query` | Operator tree for a query, including optional `secondTable`, `snapshotId` or `ref` selections. |
+| `inspect_partitions` | Partition values, file counts, delete counts and average file sizes for a pinned snapshot. |
+| `explain_query` | Estimated scan cost and operator tree for a query, including optional `secondTable`, `snapshotId` or `ref` selections. |
 | `compare_snapshots` | Schema IDs and changes in recorded row, file and byte totals. Pass `from` and `to` as snapshot ID strings. Missing totals yield `null`. Row totals describe data files before delete application. |
 | `read_snapshot_changes` | A page of logical row changes between two retained snapshots. |
 | `query_table` | Bounded read-only SQL results from one or two selected tables. |
@@ -124,13 +126,37 @@ identifiers that uniquely identify a row in each version. Each image includes
 `snapshotId`, `ordinal` and the projected `row`. An update counts as two images and
 can span pages. Pass `nextOffset` as `offset` with the same selection to continue.
 
-The server checks both snapshots in each parent-to-child step before scanning.
+For an append-only range, the server reads added files one commit at a time.
+It charges the recorded additions when record and byte totals reconcile, both
+versions are free of delete files and the operation is an append. Each image
+keeps its snapshot ID and zero-based commit ordinal.
+
+For mixed or uncertain histories the server checks both snapshots in each parent-to-child step before scanning.
 It adds their recorded row counts, including recorded delete entries, across the
 range. It estimates each step’s working set from total file bytes plus 128 bytes
 per data row, and applies the configured read limits to storage blocks. Choose
 a shorter range for large histories. These checks require complete snapshot
 summaries and a catalog that supports client-side changelog planning. Pagination
 limits the response. Each request evaluates its range from the beginning.
+
+## Inspect partitions and estimate scan cost
+
+Call `inspect_partitions` with a table and an optional `ref` or `snapshotId`.
+Use `minFiles` to find fragmented partitions and `specId` to select a partition
+spec. Page with the returned `snapshotId` and `nextOffset`. Average size is
+the whole number of bytes per data file. Record counts describe data files
+before deletes, with delete counts shown separately.
+
+```json
+{"name":"inspect_partitions","arguments":{"namespace":["analytics"],"table":"orders","minFiles":10,"limit":20}}
+```
+
+Use `explain_query` with the same arguments as `query_table` to see `cost`
+alongside the plan. The estimate adds recorded file bytes and data rows for
+each table scan before filtering, partition pruning or column projection.
+A metadata-only count costs zero input rows and bytes. Missing figures appear
+as `null`. Compare `estimatedRows` with `maxScannedRows` to decide whether to
+narrow the query. Execution enforces its own row, memory and comparison limits.
 
 ## Query a table
 

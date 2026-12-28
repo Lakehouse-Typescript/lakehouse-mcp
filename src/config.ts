@@ -10,6 +10,8 @@ type LakehouseMcpCatalogType = 'rest' | 'aws-glue';
 export interface LakehouseMcpConfig {
   readonly catalogType: LakehouseMcpCatalogType;
   readonly catalogUrl?: string;
+  /** Custom REST transport for embedded catalogs. */
+  readonly catalogFetch?: typeof fetch;
   readonly awsRegion?: string;
   readonly warehouse?: string;
   readonly token?: string | (() => string | Promise<string>);
