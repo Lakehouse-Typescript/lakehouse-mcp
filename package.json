@@ -53,6 +53,8 @@
     "dist/",
     "!dist/**/*.js.map",
     "README.md",
+    "FEATURES.md",
+    "GUIDE.md",
     "LICENSE"
   ],
   "engines": {

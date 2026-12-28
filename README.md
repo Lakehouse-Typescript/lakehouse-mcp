@@ -2,7 +2,7 @@
 
 Connect a Model Context Protocol (MCP) client to an Apache Iceberg REST catalog. Discover namespaces and tables, inspect snapshots and run read-only SQL against your data.
 
-Node.js 22.15+ · [`lakehouse-mcp` on npm](https://www.npmjs.com/package/lakehouse-mcp) · [Features](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
+Node.js 22.15+ · [`lakehouse-mcp` on npm](https://www.npmjs.com/package/lakehouse-mcp) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Quick start
 
@@ -67,4 +67,4 @@ Call `list_namespaces` with `{"limit":20}`. Choose a namespace from the result a
 
 ## Guides
 
-[Inspect tables and run SQL](docs/tools.md) · [Configure a catalog](docs/configuration.md) · [Cloud providers](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/GUIDE.md#optional-provider-packages) · [Embed the server](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/GUIDE.md#embed-the-server) · [Development](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/GUIDE.md#development)
+[Inspect tables and run SQL](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/docs/tools.md) · [Configure a catalog](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/docs/configuration.md) · [Cloud providers](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/GUIDE.md#optional-provider-packages) · [Embed the server](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/GUIDE.md#embed-the-server) · [Development](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/GUIDE.md#development)
