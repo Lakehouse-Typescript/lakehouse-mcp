@@ -19,6 +19,8 @@ let http;
 let client;
 let catalogUrl;
 let firstSnapshot;
+let previousEvent;
+let currentEvent;
 
 function page(items, params) {
   const start = Number(params.get('pageToken') ?? 0);
@@ -85,6 +87,16 @@ before(async () => {
   metadata.properties = { owner: 'analytics', 'api-token': 'fixture-secret' };
   metadata.snapshots[0].summary['api-token'] = 'fixture-secret';
 
+  let events = await LocalTable.create(join(directory, 'events'), defineSchema([
+    required('id', 'long'), optional('status', 'string'), optional('note', 'string'),
+  ]));
+  events = await events.append([{ id: 1n, status: 'ordered', note: 'x'.repeat(750) }, { id: 3n, status: 'open' }]);
+  previousEvent = String(events.currentSnapshot()['snapshot-id']);
+  events = await events.mergeInto([{ id: 1n, status: 'shipped' }], { keys: ['id'] });
+  currentEvent = String(events.currentSnapshot()['snapshot-id']);
+  const eventMetadata = structuredClone(events.metadata);
+  eventMetadata.properties = { 'api-token': 'fixture-secret' };
+  eventMetadata.snapshots[0].summary['api-token'] = 'fixture-secret';
   http = createServer((request, response) => {
     const url = new URL(request.url, 'http://localhost');
     const { pathname, searchParams } = url;
@@ -107,6 +119,8 @@ before(async () => {
       const timer = setTimeout(() => response.end('{}'), 10_000);
       response.on('close', () => clearTimeout(timer));
       return;
+    } else if (pathname === '/v1/namespaces/analytics/tables/events') {
+      body = { 'metadata-location': events.metadataLocation, metadata: eventMetadata };
     } else if (pathname === '/v1/namespaces/analytics/tables/orders') {
       body = { 'metadata-location': table.metadataLocation, metadata };
     } else {
@@ -133,7 +147,7 @@ test('publishes read-only tools over stdio', async () => {
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(({ name }) => name).sort(), [
     'compare_snapshots', 'describe_table', 'explain_query', 'list_namespaces', 'list_tables', 'query_table',
-    'read_metadata_table', 'read_table',
+    'read_metadata_table', 'read_snapshot_changes', 'read_table',
   ]);
   for (const { annotations } of tools) {
     assert.equal(annotations.readOnlyHint, true);
@@ -444,4 +458,95 @@ test('explains a historical query and compares recorded snapshot totals', async 
   const totals = result.data.changes['total-records'];
   assert.deepEqual(totals, { from: '2', to: '3', delta: '1' });
   assert.equal((await call('compare_snapshots', { ...orders, from: '-1', to })).error, true);
+});
+
+const secondTable = { namespace: ['analytics'], table: 'events' };
+const joinSql = 'SELECT a.id, b.status FROM lakehouse_table a JOIN lakehouse_second b ON a.id = b.id ORDER BY a.id';
+const eventRange = () => ({ ...secondTable, from: previousEvent, to: currentEvent });
+
+test('reads bounded row changes when snapshot counts stay flat', async () => {
+  const totals = await call('compare_snapshots', eventRange());
+  assert.equal(totals.data.changes['total-records'].delta, '0');
+  const request = { ...eventRange(), columns: ['status'], identifierColumns: ['id'], limit: 1 };
+  const first = await call('read_snapshot_changes', request);
+  assert.equal(first.error, false, JSON.stringify(first.data));
+  assert.deepEqual(first.data.rows, [{ type: 'UPDATE_BEFORE', snapshotId: currentEvent, ordinal: 0, row: { status: 'ordered' } }]);
+  assert.equal(first.data.nextOffset, 1);
+  assert.equal(first.data.truncated, true);
+  const last = await call('read_snapshot_changes', { ...request, offset: first.data.nextOffset });
+  assert.deepEqual(last.data.rows, [{ type: 'UPDATE_AFTER', snapshotId: currentEvent, ordinal: 0, row: { status: 'shipped' } }]);
+  assert.equal(last.data.nextOffset, null);
+  assert.equal(last.data.truncated, false);
+  const raw = await call('read_snapshot_changes', eventRange());
+  assert.deepEqual(raw.data.rows.map(({ type }) => type), ['DELETE', 'INSERT']);
+  assert.equal(raw.data.rows[0].row.id, '1');
+  assert.doesNotMatch(JSON.stringify(raw.data), /fixture-secret|metadata-location/);
+  const same = await call('read_snapshot_changes', { ...request, from: currentEvent });
+  assert.deepEqual(same.data.rows, []);
+  for (const invalid of [
+    { from: '-99' }, { from: currentEvent, to: previousEvent }, { columns: ['missing'] },
+    { identifierColumns: ['missing'] }, { limit: 1, maxRows: 2 },
+  ]) assert.equal((await call('read_snapshot_changes', { ...request, ...invalid })).error, true);
+});
+
+test('pins query and explain to explicit snapshots and fixed table names', async () => {
+  const request = { ...orders, ref: 'baseline', secondTable: { ...secondTable, snapshotId: previousEvent }, sql: joinSql };
+  const query = await call('query_table', request);
+  assert.equal(query.error, false, JSON.stringify(query.data));
+  assert.equal(query.data.snapshotId, firstSnapshot);
+  assert.equal(query.data.secondTable.snapshotId, previousEvent);
+  assert.deepEqual(query.data.rows, [{ id: '1', status: 'ordered' }]);
+  const explained = await call('explain_query', request);
+  assert.equal(explained.error, false, JSON.stringify(explained.data));
+  assert.deepEqual(explained.data.secondTable, query.data.secondTable);
+  assert.equal(explained.data.snapshotId, query.data.snapshotId);
+  assert.match(JSON.stringify(explained.data.plan), /lakehouse_second/);
+  assert.doesNotMatch(JSON.stringify([query.data, explained.data]), /fixture-secret|metadata-location/);
+  const latest = await call('query_table', { ...orders, secondTable, sql: joinSql });
+  assert.equal(latest.error, false, JSON.stringify(latest.data));
+  assert.equal(latest.data.secondTable.snapshotId, currentEvent);
+  assert.deepEqual(latest.data.rows, [{ id: '1', status: 'shipped' }, { id: '3', status: 'open' }]);
+  assert.equal((await call('query_table', { ...orders, sql: joinSql })).error, true);
+  for (const sql of [
+    'DELETE FROM lakehouse_second', 'SELECT * FROM analytics.events', 'SELECT * FROM lakehouse_second.snapshots',
+    'SELECT _file FROM lakehouse_second', 'SELECT * FROM lakehouse_second VERSION AS OF ' + previousEvent,
+  ]) assert.equal((await call('query_table', { ...request, sql })).error, true, sql);
+  for (const badTable of [{ ref: 'missing' }, { snapshotId: '-99' }, { ref: 'main', snapshotId: previousEvent }]) {
+    const invalid = { ...request, secondTable: { ...secondTable, ...badTable } };
+    assert.equal((await call('query_table', invalid)).error, true);
+    assert.equal((await call('explain_query', invalid)).error, true);
+  }
+});
+
+test('shares scan, comparison, response and timeout budgets across the new reads', async () => {
+  const request = { ...orders, secondTable, sql: joinSql };
+  const limited = await connectClient({ LAKEHOUSE_MCP_MAX_SCANNED_ROWS: '3' });
+  try {
+    for (const [name, args] of [['query_table', request], ['read_snapshot_changes', { ...eventRange(), limit: 1 }]]) {
+      const result = await call(name, args, limited);
+      assert.equal(result.error, true);
+      assert.match(result.data.error, /scan|row limit/i);
+    }
+  } finally {
+    await limited.close();
+  }
+  const small = await connectClient({ LAKEHOUSE_MCP_MAX_RESPONSE_BYTES: '1024', LAKEHOUSE_MCP_MAX_JOIN_COMPARISONS: '1' });
+  try {
+    const join = await call('query_table', request, small);
+    assert.equal(join.error, true);
+    assert.match(join.data.error, /comparison/i);
+    const changes = await call('read_snapshot_changes', eventRange(), small);
+    assert.equal(changes.error, true);
+    assert.match(changes.data.error, /response budget/i);
+  } finally {
+    await small.close();
+  }
+  const short = await connectClient({ LAKEHOUSE_MCP_TIMEOUT_MS: '150' });
+  try {
+    const failure = await call('query_table', { ...request, secondTable: { ...secondTable, table: 'slow' } }, short);
+    assert.equal(failure.error, true);
+    assert.match(failure.data.error, /timeout|timed out|aborted/i);
+  } finally {
+    await short.close();
+  }
 });

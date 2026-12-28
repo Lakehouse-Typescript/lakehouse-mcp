@@ -6,7 +6,7 @@ On this page
 - [Environment variables](#environment-variables)
 
 The core install supports REST catalogs and local table storage. Install the relevant
-[provider packages](../README.md#optional-provider-packages) for cloud access.
+[provider packages](../GUIDE.md#optional-provider-packages) for cloud access.
 
 Explicit Google or Azure access tokens can be supplied through the environment settings
 below. Provider packages are loaded when their authentication or storage features are
@@ -151,9 +151,9 @@ The stdio protocol uses standard output. Diagnostics are written to standard err
 | `ICEBERG_ALLOW_INSECURE_HTTP` | `false` | Allow HTTP for trusted custom catalog and storage endpoints where the selected authentication mode supports it. |
 | `LAKEHOUSE_MCP_TIMEOUT_MS` | `30000` | Catalog and query operation timeout. |
 | `LAKEHOUSE_MCP_MAX_RESULT_ROWS` | `500` | Maximum rows returned by row and SQL tools. |
-| `LAKEHOUSE_MCP_MAX_SCANNED_ROWS` | `100000` | Maximum rows delivered to a SQL statement. |
+| `LAKEHOUSE_MCP_MAX_SCANNED_ROWS` | `100000` | Combined SQL input row cap and conservative row allowance for a snapshot change range. |
 | `LAKEHOUSE_MCP_MAX_JOIN_COMPARISONS` | `1000000` | Maximum candidate pairs and expanded elements per SQL statement. |
-| `LAKEHOUSE_MCP_MAX_WORKING_MEMORY_BYTES` | `33554432` | SQL working memory budget. |
+| `LAKEHOUSE_MCP_MAX_WORKING_MEMORY_BYTES` | `33554432` | SQL working memory budget and per-step change scan estimate limit. |
 | `LAKEHOUSE_MCP_MAX_RESPONSE_BYTES` | `1000000` | Maximum serialized tool response size. |
 | `LAKEHOUSE_MCP_MAX_SQL_LENGTH` | `16384` | Maximum SQL statement length. |
 

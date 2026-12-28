@@ -4,6 +4,8 @@ import { icebergSource, SqlSession, validateSqlLimits, type PlanStep } from 'ice
 import type { TableIdentifier } from 'iceberg-typescript/rest';
 import * as z from 'zod/v4';
 import type { LakehouseMcpConfig } from './config.js';
+import { basicJoin, pinPair, registerPair, type Pair } from './pinned.js';
+import { checkChangeRange } from './snapshot-changes.js';
 import { CatalogConnection } from './catalog.js';
 import { errorResult, ResponseBudget, successResult } from './format.js';
 import { sqlJsonValue } from './sql-values.js';
@@ -27,6 +29,9 @@ const selectionFields = {
   snapshotId: snapshotIdSchema.optional().describe('Exact snapshot ID as a decimal string.'),
   ref: z.string().min(1).max(255).optional().describe('Iceberg branch or tag name.'),
 };
+const secondTableField = z.strictObject({
+  namespace: namespaceSchema.min(1), table: tableName, ...selectionFields,
+}).optional().describe('Second pinned Iceberg table, available as lakehouse_second.');
 const maxOffset = 1_000_000;
 const offsetSchema = z.number().int().min(0).max(maxOffset).default(0)
   .describe('Number of entries to skip. Use nextOffset from the previous result.');
@@ -81,8 +86,9 @@ function restrictedSession(
   table: RestTable,
   selection: { snapshotId?: bigint; ref?: string },
   maxSqlLength: number,
+  pair?: Pair,
 ): SqlSession {
-  return new SqlSession({
+  const session = new SqlSession({
     access: 'restricted',
     limits: {
       ...(supportsJoinLimit && { maxJoinComparisons: config.maxJoinComparisons }),
@@ -95,7 +101,9 @@ function restrictedSession(
       maxRecursionLevel: 20,
       maxRecursionRows: Math.min(config.maxScannedRows, 100_000),
     },
-  }).register('lakehouse_table', icebergSource(table, {
+  });
+  if (pair) return registerPair(session, pair, config, supportsJoinLimit);
+  return session.register('lakehouse_table', icebergSource(table, {
     ...selection,
     ...(selection.snapshotId !== undefined || selection.ref !== undefined
       ? { useSnapshotSchema: true } : {}),
@@ -154,16 +162,20 @@ async function executeTableQuery(
   signal: AbortSignal,
   selection: { snapshotId?: bigint; ref?: string },
   maxSqlLength = config.maxSqlLength,
+  pair?: Pair,
 ) {
-  const session = restrictedSession(config, table, selection, maxSqlLength);
-  if (!supportsJoinLimit && requiresJoinLimit(await session.explain(sql, { signal }))) {
-    throw new Error('Join and subquery queries require an iceberg-sql version with join limits.');
+  const session = restrictedSession(config, table, selection, maxSqlLength, pair);
+  if (!supportsJoinLimit) {
+    const plan = await session.explain(sql, { signal });
+    if (requiresJoinLimit(plan) && !(pair && basicJoin(plan, sql))) {
+      throw new Error('Join and subquery queries require an iceberg-sql version with join limits.');
+    }
   }
   const result = await session.stream(sql, {
     signal,
     maxResultRows: maxRows + 1,
   });
-  const count = isWholeTableCount(sql) ? metadataRowCount(table, selection) : undefined;
+  const count = !pair && isWholeTableCount(sql) ? metadataRowCount(table, selection) : undefined;
   if (count !== undefined) await result.rows.return();
   const usedKeys = new Set<string>();
   const outputColumns = result.columns.map(({ name, type }, index) => {
@@ -404,10 +416,11 @@ function registerQueryTable(
     'query_table',
     {
       title: 'Query table with SQL',
-      description: 'Run a bounded, read-only SQL query against one selected Iceberg table. Refer to that table as lakehouse_table.',
+      description: 'Run read-only SQL against lakehouse_table and an optional pinned lakehouse_second.',
       inputSchema: z.strictObject({
         namespace: namespaceSchema.min(1).describe('Namespace parts, from top level to leaf.'),
         table: tableName.describe('Iceberg table name.'),
+        secondTable: secondTableField,
         sql: z.string().trim().min(1).max(config.maxSqlLength).describe('Read-only SQL statement using lakehouse_table as the selected table.'),
         limit: rowLimitSchema,
         maxRows: rowLimitSchema,
@@ -420,13 +433,14 @@ function registerQueryTable(
         openWorldHint: true,
       },
     },
-    async ({ namespace, table: name, sql, limit, maxRows: requestedRows, snapshotId, ref }, context) => toolResult(config, async () => {
+    async ({ namespace, table: name, sql, limit, maxRows: requestedRows, snapshotId, ref, secondTable }, context) => toolResult(config, async () => {
       const maxRows = rowLimit(limit, requestedRows, defaultLimit, config.maxResultRows);
       const signal = operationSignal(context.mcpReq.signal, config.timeoutMs);
       const selection = snapshotSelection(snapshotId, ref);
       const catalog = await connection.get(signal);
       const id = tableIdentifier(namespace, name);
       const loaded = await catalog.loadTable(id, { signal });
+      const pair = secondTable && await pinPair(catalog, loaded, selection, secondTable, signal);
       const result = await executeTableQuery(
         config,
         loaded,
@@ -434,11 +448,14 @@ function registerQueryTable(
         maxRows,
         signal,
         selection,
+        config.maxSqlLength,
+        pair,
       );
       return {
         identifier: id,
         ...(snapshotId !== undefined && { snapshotId }),
         ...(ref !== undefined && { ref }),
+        ...pair?.response,
         ...result,
         maxRows,
       };
@@ -507,18 +524,79 @@ export function createServer(config: LakehouseMcpConfig): McpServer & AsyncDispo
     title: 'Explain a table query',
     description: 'Plan a restricted SQL statement against lakehouse_table and return its operator tree.',
     inputSchema: z.strictObject({
-      ...target, ...selectionFields, sql: z.string().trim().min(1).max(config.maxSqlLength),
+      ...target, ...selectionFields, secondTable: secondTableField, sql: z.string().trim().min(1).max(config.maxSqlLength),
     }),
     annotations,
-  }, async ({ namespace, table, sql, snapshotId, ref }, context) => toolResult(config, async () => {
+  }, async ({ namespace, table, sql, snapshotId, ref, secondTable }, context) => toolResult(config, async () => {
     const signal = operationSignal(context.mcpReq.signal, config.timeoutMs);
     const selection = snapshotSelection(snapshotId, ref);
     const identifier = tableIdentifier(namespace, table);
     const catalog = await connection.get(signal);
     const loaded = await catalog.loadTable(identifier, { signal });
-    const session = restrictedSession(config, loaded, selection, config.maxSqlLength);
-    return { identifier, plan: await session.explain(sql, { signal }) };
+    const pair = secondTable && await pinPair(catalog, loaded, selection, secondTable, signal);
+    const session = restrictedSession(config, loaded, selection, config.maxSqlLength, pair);
+    return { identifier, ...pair?.response, plan: await session.explain(sql, { signal }) };
   })());
+
+  const changeColumns = z.array(tableName).min(1).max(100)
+    .refine((names) => new Set(names).size === names.length, 'Choose distinct top-level columns.');
+  server.registerTool('read_snapshot_changes', {
+    title: 'Read Iceberg snapshot changes',
+    description: 'Read logical row changes after from through to. Supply identifierColumns to pair before and after images.',
+    inputSchema: z.strictObject({
+      ...target, from: snapshotIdSchema, to: snapshotIdSchema,
+      columns: changeColumns.optional(), identifierColumns: changeColumns.optional(),
+      offset: offsetSchema, limit: rowLimitSchema, maxRows: rowLimitSchema,
+    }),
+    annotations,
+  }, async ({ namespace, table, from, to, columns, identifierColumns, offset, limit: requested, maxRows }, context) =>
+    toolResult(config, async () => {
+      const signal = operationSignal(context.mcpReq.signal, config.timeoutMs);
+      const limit = rowLimit(requested, maxRows, 100, config.maxResultRows);
+      const identifier = tableIdentifier(namespace, table);
+      const catalog = await connection.get(signal);
+      const loaded = await catalog.loadTable(identifier, { signal });
+      const fromSnapshotExclusive = BigInt(from);
+      const toSnapshot = BigInt(to);
+      checkChangeRange(loaded, fromSnapshotExclusive, toSnapshot, config, signal);
+      const fields = new Map(loaded.schema.fields.map((field) => [field.name, field]));
+      for (const name of columns ?? []) {
+        if (!fields.has(name)) throw new Error('Choose top-level columns in the table schema.');
+      }
+      for (const name of identifierColumns ?? []) {
+        if (typeof fields.get(name)?.type !== 'string') throw new Error('Choose primitive top-level identifiers.');
+      }
+      const rows: unknown[] = [];
+      const budget = new ResponseBudget(config.maxResponseBytes);
+      let nextOffset: number | null = null;
+      let seen = 0;
+      const bytes = config.maxWorkingMemoryBytes;
+      if (fromSnapshotExclusive !== toSnapshot) {
+        for await (const change of catalog.scanChanges(identifier, {
+          fromSnapshotExclusive, toSnapshot, mode: 'logical', signal,
+          ...(columns && { columns: columns.map((name) => [name]) }),
+          ...(identifierColumns && { identifierColumns: identifierColumns.map((name) => [name]), computeUpdates: true }),
+          limit: offset + limit + 1, fileConcurrency: 1, rowGroupConcurrency: 1,
+          readLimits: {
+            inFlightReadBytes: bytes, equalityDeleteKeyBytes: bytes, parquetFooterBytes: bytes,
+            parquetStoredPageBytes: bytes, parquetDecodedPageBytes: bytes, avroDecodedBlockBytes: bytes,
+            orcDecodedStreamBytes: bytes, puffinBlobBytes: bytes,
+          },
+        })) {
+          signal.throwIfAborted();
+          if (++seen > config.maxScannedRows) throw new Error('Change scan exceeds the scanned row limit.');
+          if (seen <= offset) continue;
+          if (rows.length === limit) {
+            nextOffset = nextPageOffset(offset, rows.length);
+            break;
+          }
+          const { type, snapshotId, ordinal, row } = change;
+          rows.push(budget.add({ type, snapshotId, ordinal, row }));
+        }
+      }
+      signal.throwIfAborted();
+      return { identifier, from, to, rows, count: rows.length, limit, nextOffset, truncated: nextOffset !== null };
+    })());
 
   server.registerTool('compare_snapshots', {
     title: 'Compare Iceberg snapshot totals',

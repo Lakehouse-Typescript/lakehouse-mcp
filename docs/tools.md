@@ -5,7 +5,9 @@ On this page
 - [Discover a table](#discover-a-table)
 - [Read a saved version](#read-a-saved-version)
 - [Read data produced by Flink and Tableflow](#read-data-produced-by-flink-and-tableflow)
+- [Inspect changed rows](#inspect-changed-rows)
 - [Query a table](#query-a-table)
+- [Join two snapshots](#join-two-snapshots)
 
 | Tool | What it returns |
 | --- | --- |
@@ -13,13 +15,14 @@ On this page
 | `list_tables` | A page of table identifiers in one namespace. |
 | `describe_table` | Schema, partition spec, properties, refs, and current snapshot. |
 | `read_table` | Bounded rows with optional columns, snapshot ID, or branch or tag. |
-| `explain_query` | Operator tree for the selected table and SQL, with optional `snapshotId` or `ref`. |
+| `explain_query` | Operator tree for a query, including optional `secondTable`, `snapshotId` or `ref` selections. |
 | `compare_snapshots` | Schema IDs and changes in recorded row, file and byte totals. Pass `from` and `to` as snapshot ID strings. Missing totals yield `null`. Row totals describe data files before delete application. |
-| `query_table` | Bounded read-only SQL results from one selected table or snapshot. |
+| `read_snapshot_changes` | A page of logical row changes between two retained snapshots. |
+| `query_table` | Bounded read-only SQL results from one or two selected tables. |
 | `read_metadata_table` | Iceberg metadata such as snapshots, refs, files, manifests, and partitions. |
 
 Every exposed tool is read-only. SQL runs in a restricted session that can see only the
-table selected for that call. The server applies result row, scanned row, memory,
+tables selected for that call. The server applies result row, scanned row, memory,
 response size, SQL length, and time limits.
 
 Listing and metadata tools return `nextOffset` when another page is available. Pass it
@@ -93,6 +96,42 @@ server at the same REST catalog and namespace to inspect committed data. A new c
 loads the table's current metadata. Use `snapshotId` or `ref` to revisit a saved
 version. Tableflow's Delta output can be read with Delta Lake tooling.
 
+## Inspect changed rows
+
+Use `compare_snapshots` to check recorded totals. To see which values changed even when
+the row count stayed flat, pass two snapshot IDs to `read_snapshot_changes`. The range
+starts **after** `from` and includes `to`. Choose an ancestor and a descendant from the
+same table. Matching IDs produce an empty page.
+
+```json
+{
+  "name": "read_snapshot_changes",
+  "arguments": {
+    "namespace": ["analytics"],
+    "table": "orders",
+    "from": "481600",
+    "to": "481601",
+    "identifierColumns": ["order_id"],
+    "columns": ["order_id", "status"],
+    "limit": 20
+  }
+}
+```
+
+The default images are `INSERT` and `DELETE`. Supply distinct primitive top-level
+`identifierColumns` to pair records as `UPDATE_BEFORE` and `UPDATE_AFTER`. Choose
+identifiers that uniquely identify a row in each version. Each image includes
+`snapshotId`, `ordinal` and the projected `row`. An update counts as two images and
+can span pages. Pass `nextOffset` as `offset` with the same selection to continue.
+
+The server checks both snapshots in each parent-to-child step before scanning.
+It adds their recorded row counts, including recorded delete entries, across the
+range. It estimates each step’s working set from total file bytes plus 128 bytes
+per data row, and applies the configured read limits to storage blocks. Choose
+a shorter range for large histories. These checks require complete snapshot
+summaries and a catalog that supports client-side changelog planning. Pagination
+limits the response. Each request evaluates its range from the beginning.
+
 ## Query a table
 
 `query_table` takes a namespace, table name, SQL statement, and optional `limit`.
@@ -106,9 +145,10 @@ GROUP BY region
 ORDER BY orders DESC
 ```
 
-The restricted SQL engine permits read queries against the registered table. Joins,
-subqueries, and `UNNEST` require an `iceberg-sql` version that supports
-`maxJoinComparisons`. Earlier versions support single-table queries. SQL values are
+The restricted SQL engine permits read queries against registered tables. An
+`iceberg-sql` build with `maxJoinComparisons` enables general joins, subqueries and
+`UNNEST`. Earlier builds support single-table reads and the simple two-table
+equality join below. SQL values are
 returned as JSON. 64-bit integers and decimals are strings, dates and timestamps use ISO
 formats, and binary values use an object with `encoding: "base64"` and a `data` field.
 
@@ -120,3 +160,35 @@ key-value pairs.
 `columns` contains the output name, type, and row-object `key` for each result column. A
 key matches its output name when unique. Duplicate names receive unique keys while
 `name` retains the original label.
+
+
+## Join two snapshots
+
+Use the same arguments for `explain_query` and `query_table`. Register the primary
+input as `lakehouse_table` and the second as `lakehouse_second` by passing its
+namespace and table explicitly.
+
+```json
+{
+  "name": "query_table",
+  "arguments": {
+    "namespace": ["analytics"],
+    "table": "orders",
+    "ref": "release_1",
+    "secondTable": {
+      "namespace": ["analytics"],
+      "table": "customers",
+      "snapshotId": "781900"
+    },
+    "sql": "SELECT a.order_id, b.name FROM lakehouse_table a JOIN lakehouse_second b ON a.customer_id = b.id ORDER BY a.order_id"
+  }
+}
+```
+
+Each input accepts a snapshot ID, a ref or the current snapshot by default. The
+server resolves each selection separately and returns both pinned snapshot IDs.
+Reuse those IDs to repeat the same read. SQL sees the data columns of these two
+snapshots. Both scans share one row, comparison, memory, timeout and response
+budget. On builds with the earlier SQL engine, use a direct hash join over the
+two aliases with simple unquoted column names. The product of input row counts
+sets the conservative comparison charge for that query.

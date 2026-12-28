@@ -14,7 +14,8 @@
 
 ## Explore queries
 
-- Run read-only SQL and inspect the operator tree before querying a table.
+- Inspect logical inserts, deletes and paired update images between saved snapshots.
+- Join two pinned tables with read-only SQL and preview the operator tree.
 - Configure cloud storage access separately from the MCP server entry point.
 
-[Quick start](README.md#quick-start) · [Public imports](README.md#public-imports) · [Tool reference](docs/tools.md) · [Configuration](docs/configuration.md)
+[Quick start](README.md#quick-start) · [Public imports](GUIDE.md#public-imports) · [Tool reference](docs/tools.md) · [Configuration](docs/configuration.md)
