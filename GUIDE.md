@@ -26,6 +26,12 @@ and `"sql":"SELECT COUNT(*) FROM lakehouse_table"` to `query_table`.
 The server can use snapshot totals when the metadata establishes an exact
 count. Filtered queries read the selected data.
 
+Keep the `identifier` and `snapshotId` from the structured content of
+`read_table`, `query_table` or `explain_query` with your results. Each call
+returns the selected snapshot as an exact decimal string. An empty table
+starts with `snapshotId: null`. To repeat a preview of the same data, pass
+the returned ID as `snapshotId` on your next call.
+
 ## Check the local installation
 
 For a local installation, run

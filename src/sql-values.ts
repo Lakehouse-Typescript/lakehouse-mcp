@@ -1,5 +1,6 @@
 import { formatDate, formatDecimal, formatInterval, formatTimestamp } from 'iceberg-sql';
 import type { SqlValue } from 'iceberg-sql';
+import type { JsonValue } from './format.js';
 
 function base64(bytes: Uint8Array) {
   return Buffer.from(bytes).toString('base64');
@@ -13,7 +14,8 @@ function formatTime(microseconds: bigint): string {
   return fraction ? `${clock}.${fraction}` : clock;
 }
 
-export function sqlJsonValue(value: SqlValue): unknown {
+export function sqlJsonValue(value: SqlValue): JsonValue {
+  if (typeof value === 'number' && !Number.isFinite(value)) return String(value);
   if (value === null || typeof value !== 'object') {
     return typeof value === 'bigint' ? value.toString() : value;
   }

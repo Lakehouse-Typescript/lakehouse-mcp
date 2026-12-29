@@ -86,6 +86,13 @@ arguments read a tag named `release_1`:
 }
 ```
 
+The structured content of `read_table`, `query_table` and `explain_query`
+includes `identifier` and the resolved `snapshotId` for the selected table.
+A request for the latest data captures the current snapshot. A request by
+tag or branch also keeps the requested `ref`. Keep IDs as decimal strings
+to preserve all 64 bits. A table awaiting its first snapshot returns
+`snapshotId: null`.
+
 The metadata tool also supports `metadata_log_entries`, `entries`, `all_entries`,
 `files`, `data_files`, `delete_files`, `all_files`, `all_data_files`,
 `all_delete_files`, `manifests`, `all_manifests`, `partitions`, and `position_deletes`.
@@ -213,7 +220,9 @@ namespace and table explicitly.
 
 Each input accepts a snapshot ID, a ref or the current snapshot by default. The
 server resolves each selection separately and returns both pinned snapshot IDs.
-Reuse those IDs to repeat the same read. SQL sees the data columns of these two
+For a self-join, both selections use the same catalog revision, so you can
+compare a tag with the current snapshot from that revision. Reuse those IDs
+to repeat the same read. SQL sees the data columns of these two
 snapshots. Both scans share one row, comparison, memory, timeout and response
 budget. On builds with the earlier SQL engine, use a direct hash join over the
 two aliases with simple unquoted column names. The product of input row counts

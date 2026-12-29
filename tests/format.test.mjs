@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   errorResult,
+  ResponseRows,
   ResponseSizeError,
   safeErrorMessage,
   successResult,
@@ -32,6 +33,20 @@ test('tool results convert Iceberg values into JSON-safe values', () => {
     cyclic: { label: 'cycle', self: '[Circular]' },
   });
   assert.equal(result.content[0].text, JSON.stringify(result.structuredContent, null, 2));
+});
+
+test('streams normalized rows with exact UTF-8 and final response budgets', () => {
+  const item = { label: '北', ref: 9007199254740993n, reading: NaN };
+  const expected = { label: '北', ref: '9007199254740993', reading: 'NaN' };
+  const rows = new ResponseRows(Buffer.byteLength(JSON.stringify(expected)));
+  rows.push(item);
+  item.label = '南';
+  assert.throws(() => rows.push({}), ResponseSizeError);
+  assert.equal(rows.length, 1);
+  const buffered = successResult({ rows: [expected] }, 10000);
+  const bytes = Buffer.byteLength(JSON.stringify(buffered));
+  assert.deepEqual(successResult({ rows }, bytes), buffered);
+  assert.throws(() => successResult({ rows }, bytes - 1), ResponseSizeError);
 });
 
 test('tool results reject payloads that exceed the response budget', () => {

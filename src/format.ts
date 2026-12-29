@@ -4,7 +4,9 @@ import { ResponseSizeError } from './error-definitions.js';
 
 export { ResponseSizeError } from './error-definitions.js';
 
-function jsonValue(value: unknown, seen: WeakSet<object>): unknown {
+export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+
+function jsonValue(value: unknown, seen: WeakSet<object>): JsonValue {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') {
     return value;
   }
@@ -20,6 +22,7 @@ function jsonValue(value: unknown, seen: WeakSet<object>): unknown {
   if (typeof value === 'function' || typeof value === 'symbol') {
     return String(value);
   }
+  if (value instanceof ResponseRows) return value.items;
   if (value instanceof Date) {
     return value.toISOString();
   }
@@ -34,7 +37,7 @@ function jsonValue(value: unknown, seen: WeakSet<object>): unknown {
   }
   seen.add(value);
 
-  let result: unknown;
+  let result: JsonValue;
   if (Array.isArray(value)) {
     result = value.map((item) => jsonValue(item, seen));
   } else if (value instanceof Map) {
@@ -64,7 +67,11 @@ function asRecord(value: unknown): Record<string, unknown> {
   return { data: value };
 }
 
-export class ResponseBudget {
+// Normalize each row once while enforcing the streaming budget. The final
+// envelope check also covers column metadata and the formatted text copy.
+export class ResponseRows {
+  readonly items: JsonValue[] = [];
+  readonly #seen = new WeakSet<object>();
   readonly #maxBytes: number;
   #bytes = 0;
 
@@ -72,13 +79,21 @@ export class ResponseBudget {
     this.#maxBytes = maxBytes;
   }
 
-  add<T>(value: T): T {
-    const json = JSON.stringify(jsonValue(value, new WeakSet()));
+  get length(): number {
+    return this.items.length;
+  }
+
+  push(value: unknown): void {
+    this.pushJson(jsonValue(value, this.#seen));
+  }
+
+  pushJson(item: JsonValue): void {
+    const json = JSON.stringify(item);
     this.#bytes += Buffer.byteLength(json, 'utf8');
     if (this.#bytes > this.#maxBytes) {
       throw new ResponseSizeError(this.#maxBytes);
     }
-    return value;
+    this.items.push(item);
   }
 }
 

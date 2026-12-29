@@ -9,7 +9,7 @@ import { selectSnapshot } from 'iceberg-typescript/metadata';
 import { estimateCost } from './query-cost.js';
 import { checkChangeRange, scanChangeRange } from './snapshot-changes.js';
 import { CatalogConnection } from './catalog.js';
-import { errorResult, ResponseBudget, successResult } from './format.js';
+import { errorResult, ResponseRows, successResult } from './format.js';
 import { sqlJsonValue } from './sql-values.js';
 import { isWholeTableCount, metadataRowCount } from './metadata-count.js';
 import type { RestTable } from 'iceberg-typescript/rest';
@@ -180,7 +180,7 @@ async function executeTableQuery(
   const count = !pair && isWholeTableCount(sql) ? metadataRowCount(table, selection) : undefined;
   if (count !== undefined) await result.rows.return();
   const usedKeys = new Set<string>();
-  const outputColumns = result.columns.map(({ name, type }, index) => {
+  const columns = result.columns.map(({ name, type }) => {
     let key = name;
     let suffix = 2;
     while (usedKeys.has(key)) {
@@ -188,11 +188,9 @@ async function executeTableQuery(
       suffix += 1;
     }
     usedKeys.add(key);
-    return { name, type, key, index };
+    return { name, type, key };
   });
-  const columns = outputColumns.map(({ name, type, key }) => ({ name, type, key }));
-  const rows: Record<string, unknown>[] = [];
-  const budget = new ResponseBudget(config.maxResponseBytes);
+  const rows = new ResponseRows(config.maxResponseBytes);
   let truncated = false;
   const rowsToRead = count === undefined ? result.rows : (async function* () { yield [count]; })();
   for await (const row of rowsToRead) {
@@ -201,11 +199,12 @@ async function executeTableQuery(
       truncated = true;
       break;
     }
-    rows.push(budget.add(Object.fromEntries(
-      outputColumns.map(({ key, index }) => [key, sqlJsonValue(row[index] ?? null)]),
-    )));
+    rows.pushJson(Object.fromEntries(
+      columns.map(({ key }, i) => [key, sqlJsonValue(row[i] ?? null)]),
+    ));
   }
-  return { columns, rows, count: rows.length, truncated };
+  const pinned = pair?.response ?? { snapshotId: selectSnapshot(table.metadata, selection)?.['snapshot-id'] ?? null };
+  return { ...pinned, columns, rows, count: rows.length, truncated };
 }
 
 function quoteIdentifier(identifier: string): string {
@@ -399,7 +398,6 @@ function registerReadTable(
       );
       return {
         identifier: id,
-        ...(snapshotId !== undefined && { snapshotId }),
         ...(ref !== undefined && { ref }),
         ...result,
         limit,
@@ -442,7 +440,7 @@ function registerQueryTable(
       const catalog = await connection.get(signal);
       const id = tableIdentifier(namespace, name);
       const loaded = await catalog.loadTable(id, { signal });
-      const pair = secondTable && await pinPair(catalog, loaded, selection, secondTable, signal);
+      const pair = secondTable && await pinPair(catalog, id, loaded, selection, secondTable, signal);
       const result = await executeTableQuery(
         config,
         loaded,
@@ -455,9 +453,7 @@ function registerQueryTable(
       );
       return {
         identifier: id,
-        ...(snapshotId !== undefined && { snapshotId }),
         ...(ref !== undefined && { ref }),
-        ...pair?.response,
         ...result,
         maxRows,
       };
@@ -495,8 +491,7 @@ function registerReadMetadataTable(
       const signal = operationSignal(context.mcpReq.signal, config.timeoutMs);
       const catalog = await connection.get(signal);
       const id = tableIdentifier(namespace, name);
-      const rows: unknown[] = [];
-      const budget = new ResponseBudget(config.maxResponseBytes);
+      const rows = new ResponseRows(config.maxResponseBytes);
       let index = 0;
       let nextOffset: number | null = null;
       for await (const row of catalog.scanMetadata(id, metadataTable, { signal })) {
@@ -506,7 +501,7 @@ function registerReadMetadataTable(
           nextOffset = nextPageOffset(offset, rows.length);
           break;
         }
-        rows.push(budget.add(redactMetadataRow(row)));
+        rows.push(redactMetadataRow(row));
       }
       return { identifier: id, metadataTable, rows, count: rows.length, limit, nextOffset };
     })(),
@@ -535,10 +530,12 @@ export function createServer(config: LakehouseMcpConfig): McpServer & AsyncDispo
     const identifier = tableIdentifier(namespace, table);
     const catalog = await connection.get(signal);
     const loaded = await catalog.loadTable(identifier, { signal });
-    const pair = secondTable && await pinPair(catalog, loaded, selection, secondTable, signal);
+    const pair = secondTable && await pinPair(catalog, identifier, loaded, selection, secondTable, signal);
     const session = restrictedSession(config, loaded, selection, config.maxSqlLength, pair);
     const plan = await session.explain(sql, { signal });
-    return { identifier, ...pair?.response, plan, cost: estimateCost(loaded, selection, pair, plan, sql, config.maxScannedRows) };
+    const cost = estimateCost(loaded, selection, pair, plan, sql, config.maxScannedRows);
+    const pinned = pair?.response ?? { snapshotId: cost.inputs[0]!.snapshotId };
+    return { identifier, ...pinned, ...(ref !== undefined && { ref }), plan, cost };
   })());
 
   server.registerTool('inspect_partitions', {
@@ -558,8 +555,7 @@ export function createServer(config: LakehouseMcpConfig): McpServer & AsyncDispo
       const loaded = await catalog.loadTable(identifier, { signal });
       const snapshot = selectSnapshot(loaded.metadata, snapshotSelection(snapshotId, ref));
       const pinned = snapshot?.['snapshot-id'] ?? null;
-      const rows: unknown[] = [];
-      const budget = new ResponseBudget(config.maxResponseBytes);
+      const rows = new ResponseRows(config.maxResponseBytes);
       let examined = 0, matched = 0;
       let nextOffset: number | null = null;
       if (pinned !== null) {
@@ -572,9 +568,9 @@ export function createServer(config: LakehouseMcpConfig): McpServer & AsyncDispo
             nextOffset = nextPageOffset(offset, rows.length);
             break;
           }
-          rows.push(budget.add({
+          rows.push({
             ...row, averageDataFileBytes: row.file_count ? row.total_data_file_size_in_bytes / BigInt(row.file_count) : null,
-          }));
+          });
         }
       }
       return { identifier, snapshotId: pinned, rows, count: rows.length, nextOffset };
@@ -608,8 +604,7 @@ export function createServer(config: LakehouseMcpConfig): McpServer & AsyncDispo
       for (const name of identifierColumns ?? []) {
         if (typeof fields.get(name)?.type !== 'string') throw new Error('Choose primitive top-level identifiers.');
       }
-      const rows: unknown[] = [];
-      const budget = new ResponseBudget(config.maxResponseBytes);
+      const rows = new ResponseRows(config.maxResponseBytes);
       let nextOffset: number | null = null;
       let seen = 0;
       const bytes = config.maxWorkingMemoryBytes;
@@ -626,7 +621,7 @@ export function createServer(config: LakehouseMcpConfig): McpServer & AsyncDispo
             break;
           }
           const { type, snapshotId, ordinal, row } = change;
-          rows.push(budget.add({ type, snapshotId, ordinal, row }));
+          rows.push({ type, snapshotId, ordinal, row });
         }
       }
       signal.throwIfAborted();

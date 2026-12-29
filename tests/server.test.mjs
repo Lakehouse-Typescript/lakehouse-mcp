@@ -19,6 +19,8 @@ let http;
 let client;
 let catalogUrl;
 let firstSnapshot;
+let currentSnapshot;
+let movingLoads = 0;
 let previousEvent;
 let currentEvent;
 
@@ -80,8 +82,11 @@ before(async () => {
     { id: 2n, region: 'east', note: 'y'.repeat(700) },
   ]);
   firstSnapshot = String(table.currentSnapshot()['snapshot-id']);
+  const original = { 'metadata-location': table.metadataLocation, metadata: table.metadata };
+  const empty = await LocalTable.create(join(directory, 'empty'), defineSchema([required('id', 'long')]));
   table = await table.updateSchema((edit) => edit.addColumn('new_column', 'string'));
   table = await table.append([{ id: 3n, region: 'west', note: 'new', new_column: 'added' }]);
+  currentSnapshot = String(table.currentSnapshot()['snapshot-id']);
   const metadata = structuredClone(table.metadata);
   metadata.refs.baseline = { type: 'tag', 'snapshot-id': BigInt(firstSnapshot) };
   metadata.properties = { owner: 'analytics', 'api-token': 'fixture-secret' };
@@ -121,6 +126,10 @@ before(async () => {
       return;
     } else if (pathname === '/v1/namespaces/analytics/tables/events') {
       body = { 'metadata-location': events.metadataLocation, metadata: eventMetadata };
+    } else if (pathname === '/v1/namespaces/analytics/tables/summary') {
+      body = { 'metadata-location': empty.metadataLocation, metadata: empty.metadata };
+    } else if (pathname === '/v1/namespaces/analytics/tables/moving') {
+      body = movingLoads++ === 0 ? original : { 'metadata-location': table.metadataLocation, metadata };
     } else if (pathname === '/v1/namespaces/analytics/tables/orders') {
       body = { 'metadata-location': table.metadataLocation, metadata };
     } else {
@@ -184,6 +193,7 @@ test('describes the table and redacts sensitive metadata properties', async () =
 test('reads current, projected and historical rows with an explicit truncation flag', async () => {
   const current = await call('read_table', { ...orders, columns: ['id', 'region'], limit: 2 });
   assert.equal(current.error, false);
+  assert.equal(current.data.snapshotId, currentSnapshot);
   assert.equal(current.data.count, 2);
   assert.equal(current.data.truncated, true);
   for (const row of current.data.rows) {
@@ -191,18 +201,56 @@ test('reads current, projected and historical rows with an explicit truncation f
   }
   const historical = await call('read_table', { ...orders, columns: ['id'], snapshotId: firstSnapshot });
   assert.equal(historical.error, false);
+  assert.equal(historical.data.snapshotId, firstSnapshot);
   assert.deepEqual(historical.data.rows.sort((a, b) => a.id.localeCompare(b.id)), [{ id: '1' }, { id: '2' }]);
   assert.equal(historical.data.truncated, false);
   const tagged = await call('read_table', { ...orders, columns: ['id'], ref: 'baseline' });
+  assert.equal(tagged.data.snapshotId, firstSnapshot);
+  assert.equal(tagged.data.ref, 'baseline');
   assert.deepEqual(tagged.data.rows.sort((a, b) => a.id.localeCompare(b.id)), historical.data.rows);
   const evolved = await call('query_table', {
     ...orders, sql: 'SELECT new_column FROM lakehouse_table WHERE id = 3',
   });
+  assert.equal(evolved.data.snapshotId, currentSnapshot);
   assert.deepEqual(evolved.data.rows, [{ new_column: 'added' }]);
   const oldSchema = await call('query_table', {
     ...orders, snapshotId: firstSnapshot, sql: 'SELECT new_column FROM lakehouse_table',
   });
   assert.equal(oldSchema.error, true);
+});
+
+test('reports a null snapshot for an empty table across preview, query and plan', async () => {
+  const target = { namespace: ['analytics'], table: 'summary' };
+  for (const name of ['read_table', 'query_table', 'explain_query']) {
+    const { error, data } = await call(name, name === 'read_table' ? target
+      : { ...target, sql: 'SELECT id FROM lakehouse_table' });
+    assert.equal(error, false, JSON.stringify(data));
+    assert.equal(data.snapshotId, null);
+    assert.deepEqual(data.identifier, { namespace: ['analytics'], name: 'summary' });
+    if (name !== 'explain_query') assert.deepEqual(data.rows, []);
+  }
+});
+
+test('uses one metadata revision per self-join and refreshes on the next call', async () => {
+  const target = { namespace: ['analytics'], table: 'moving' };
+  const sql = 'SELECT a.id FROM lakehouse_table a JOIN lakehouse_second b ON a.id = b.id ORDER BY a.id';
+  const query = await call('query_table', { ...target, secondTable: target, sql });
+  assert.equal(query.error, false, JSON.stringify(query.data));
+  assert.equal(query.data.snapshotId, firstSnapshot);
+  assert.equal(query.data.secondTable.snapshotId, firstSnapshot);
+  assert.deepEqual(query.data.rows, [{ id: '1' }, { id: '2' }]);
+  // Count table binding separately from the catalog's per-scan refreshes.
+  const beforeExplain = movingLoads;
+  const plan = await call('explain_query', { ...target, secondTable: { ...target, ref: 'baseline' }, sql });
+  assert.equal(plan.error, false, JSON.stringify(plan.data));
+  assert.equal(movingLoads - beforeExplain, 1);
+  assert.equal(plan.data.snapshotId, currentSnapshot);
+  assert.equal(plan.data.secondTable.snapshotId, firstSnapshot);
+  const latest = await call('read_table', { ...target, columns: ['id'] });
+  assert.equal(latest.data.snapshotId, currentSnapshot);
+  assert.equal(latest.data.count, 3);
+  const saved = await call('read_table', { ...target, columns: ['id'], snapshotId: query.data.snapshotId });
+  assert.equal(saved.data.count, 2);
 });
 
 test('preserves exact column names when reading rows', async () => {
@@ -250,6 +298,7 @@ test('runs SQL with unique output keys and bounded results', async () => {
   const historical = await call('query_table', {
     ...orders, ref: 'baseline', sql: 'SELECT COUNT(*) AS n FROM lakehouse_table',
   });
+  assert.equal(historical.data.snapshotId, firstSnapshot);
   assert.deepEqual(historical.data.rows, [{ n: '2' }]);
 });
 
@@ -576,6 +625,7 @@ test('inspects pinned partitions and estimates query costs from metadata', async
   assert.deepEqual(filtered.data.rows, []);
   const plan = await call('explain_query', { ...orders, ref: 'baseline', sql: 'SELECT id FROM lakehouse_table' });
   assert.equal(plan.data.cost.estimatedRows, '2', JSON.stringify(plan.data));
+  assert.equal(plan.data.snapshotId, firstSnapshot);
   assert.equal(plan.data.cost.inputs[0].snapshotId, firstSnapshot);
   const count = await call('explain_query', { ...orders, sql: 'SELECT count(*) FROM lakehouse_table' });
   assert.equal(count.data.cost.basis, 'metadata_only');

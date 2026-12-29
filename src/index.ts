@@ -14,6 +14,12 @@ Start the MCP server over stdio. For REST catalogs, set ICEBERG_CATALOG_URL.
 For AWS Glue, set ICEBERG_CATALOG_TYPE=aws-glue.
 Use --demo for a temporary offline catalog with analytics.orders and analytics.stores.
 
+  -h, --help     Show this help
+  -v, --version  Print the package version
+
+Example:
+  lakehouse-mcp --demo
+
 Configuration: https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/docs/configuration.md`);
 } else if (option === '--version' || option === '-v') {
   console.log(createRequire(import.meta.url)('../package.json').version);

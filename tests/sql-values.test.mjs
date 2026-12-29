@@ -12,7 +12,7 @@ test('formats nested SQL values without losing precision or map keys', () => {
       clock: time(3_723_400_000n),
       at: timestamp('2026-01-02T03:04:05.123456Z'),
       bytes: binary(new Uint8Array([0, 255])),
-      items: { kind: 'list', elements: [9_007_199_254_740_993n, null] },
+      items: { kind: 'list', elements: [9_007_199_254_740_993n, null, NaN, Infinity, -Infinity] },
       labels: { kind: 'map', entries: [[1n, 'one'], [2n, 'two']] },
     },
   };
@@ -20,7 +20,7 @@ test('formats nested SQL values without losing precision or map keys', () => {
     amount: '123.450', day: '1970-01-01', clock: '01:02:03.4',
     at: '2026-01-02T03:04:05.123456Z',
     bytes: { encoding: 'base64', data: 'AP8=' },
-    items: ['9007199254740993', null],
+    items: ['9007199254740993', null, 'NaN', 'Infinity', '-Infinity'],
     labels: { entries: [['1', 'one'], ['2', 'two']] },
   });
 });

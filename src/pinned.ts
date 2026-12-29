@@ -19,6 +19,7 @@ function pin(table: RestTable, selection: Selection): Pinned {
 
 export async function pinPair(
   catalog: RestCatalog,
+  firstIdentifier: TableIdentifier,
   firstTable: RestTable,
   selection: Selection,
   secondTable: { namespace: string[]; table: string; snapshotId?: string | undefined; ref?: string | undefined },
@@ -28,7 +29,12 @@ export async function pinPair(
   if (snapshotId !== undefined && ref !== undefined) throw new Error('Choose either snapshotId or ref for secondTable.');
   const identifier = { namespace, name: table };
   const first = pin(firstTable, selection);
-  const second = pin(await catalog.loadTable(identifier, { signal }), {
+  // Both aliases of a self-join must observe the same catalog revision.
+  const sameTable = firstIdentifier.name === table &&
+    firstIdentifier.namespace.length === namespace.length &&
+    namespace.every((part, index) => part === firstIdentifier.namespace[index]);
+  const secondTableView = sameTable ? firstTable : await catalog.loadTable(identifier, { signal });
+  const second = pin(secondTableView, {
     ...(snapshotId !== undefined && { snapshotId: BigInt(snapshotId) }),
     ...(ref !== undefined && { ref }),
   });

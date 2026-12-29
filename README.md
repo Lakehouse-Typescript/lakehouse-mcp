@@ -1,6 +1,6 @@
-# Lakehouse MCP — Apache Iceberg discovery and read-only SQL
+# Lakehouse MCP
 
-Connect a Model Context Protocol (MCP) client to an Apache Iceberg REST catalog. Discover namespaces and tables, inspect snapshots and run read-only SQL against your data.
+Browse Apache Iceberg tables from a Model Context Protocol (MCP) client. Connect to a REST catalog to list namespaces, compare snapshots and run read-only SQL.
 
 Node.js 22.15+ · [`lakehouse-mcp` on npm](https://www.npmjs.com/package/lakehouse-mcp) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
@@ -8,8 +8,9 @@ Node.js 22.15+ · [`lakehouse-mcp` on npm](https://www.npmjs.com/package/lakehou
 
 ### Try the offline demo
 
-Start the server with `npx lakehouse-mcp --demo` from an MCP client. For a
-client that reads JSON configuration, add this entry and connect.
+Start with the sample orders in a temporary Iceberg catalog. Configure your
+MCP client to launch `npx lakehouse-mcp --demo`. If your client uses JSON,
+add this entry and connect.
 
 ```json
 {
@@ -19,8 +20,7 @@ client that reads JSON configuration, add this entry and connect.
 }
 ```
 
-Ask the client to list the tables in `analytics`, then call `query_table`
-with these arguments.
+List the tables in `analytics`, then call `query_table` to rank stores by sales.
 
 ```json
 {
@@ -30,14 +30,14 @@ with these arguments.
 }
 ```
 
-Store 2 leads with 3,300 cents, followed by store 1 with 2,500. Compare the two
-snapshots of `orders` to find the 1,500-cent sale that changed the lead.
-`analytics.stores` maps the IDs to Berlin and Oslo. The demo uses an isolated
-in-process catalog and temporary Iceberg files that it removes on exit.
+Store `2` leads with 3,300 cents, followed by store `1` with 2,500. The
+`analytics.stores` table identifies them as Oslo and Berlin. Compare the two
+`orders` snapshots to find the 1,500-cent sale that put Oslo ahead. The demo
+removes its temporary files on exit.
 
 ### Connect your catalog
 
-Install the server and check its version and options before connecting to a catalog.
+Install the server locally and check its version and options.
 
 ```sh
 npm install lakehouse-mcp
@@ -45,7 +45,7 @@ npx lakehouse-mcp --version
 npx lakehouse-mcp --help
 ```
 
-Add the following entry to your MCP client. Supply your catalog URL, warehouse and a short-lived read-only token. Use the client’s secret store for the token when available.
+Add this entry to your MCP client with your catalog URL, warehouse and a short-lived, read-only token. Keep the token in your client’s secret store when available.
 
 ```json
 {
@@ -63,7 +63,7 @@ Add the following entry to your MCP client. Supply your catalog URL, warehouse a
 }
 ```
 
-Call `list_namespaces` with `{"limit":20}`. Choose a namespace from the result and pass it to `list_tables`. For example, use `{"namespace":["analytics"],"limit":20}` for the `analytics` namespace.
+Call `list_namespaces` with `{"limit":20}`. Pick a namespace from the result and pass it to `list_tables`. For `analytics`, use `{"namespace":["analytics"],"limit":20}`.
 
 ## Guides
 
