@@ -24,3 +24,22 @@ test('formats nested SQL values without losing precision or map keys', () => {
     labels: { entries: [['1', 'one'], ['2', 'two']] },
   });
 });
+
+test('preserves spatial kinds, reference systems and WKB byte views in nested rows', () => {
+  const hex = '0101000000000000000000f03f0000000000000040';
+  const bytes = Buffer.from('ff' + hex + 'aa', 'hex').subarray(1, -1);
+  const data = Buffer.from(hex, 'hex').toString('base64');
+  const values = {
+    kind: 'list',
+    elements: [
+      { kind: 'geometry', srid: 0, bytes },
+      { kind: 'geography', srid: 4326, bytes },
+      binary(bytes),
+    ],
+  };
+  assert.deepEqual(sqlJsonValue(values), [
+    { kind: 'geometry', srid: 0, encoding: 'wkb-base64', data },
+    { kind: 'geography', srid: 4326, encoding: 'wkb-base64', data },
+    { encoding: 'base64', data },
+  ]);
+});

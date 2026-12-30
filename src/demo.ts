@@ -59,6 +59,6 @@ export async function demoConfig(): Promise<LakehouseMcpConfig> {
 
   return {
     ...loadConfig({ ICEBERG_CATALOG_URL: origin, ICEBERG_ALLOW_LOCAL_FILE_IO: 'true' }),
-    catalogFetch: catalogTransport(new Map([['orders', orders], ['stores', cities]])),
+    catalogFetch: catalogTransport(new Map<string, LocalTable>([['orders', orders], ['stores', cities]])),
   };
 }

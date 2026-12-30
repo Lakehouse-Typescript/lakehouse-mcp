@@ -14,7 +14,10 @@ function formatTime(microseconds: bigint): string {
   return fraction ? `${clock}.${fraction}` : clock;
 }
 
-export function sqlJsonValue(value: SqlValue): JsonValue {
+// Keep the wire adapter compatible with SQL releases that predate spatial types.
+type SpatialValue = { readonly kind: 'geometry' | 'geography'; readonly srid: number; readonly bytes: Uint8Array };
+
+export function sqlJsonValue(value: SqlValue | SpatialValue): JsonValue {
   if (typeof value === 'number' && !Number.isFinite(value)) return String(value);
   if (value === null || typeof value !== 'object') {
     return typeof value === 'bigint' ? value.toString() : value;
@@ -32,6 +35,9 @@ export function sqlJsonValue(value: SqlValue): JsonValue {
       return formatInterval(value);
     case 'binary':
       return { encoding: 'base64', data: base64(value.bytes) };
+    case 'geometry':
+    case 'geography':
+      return { kind: value.kind, srid: value.srid, encoding: 'wkb-base64', data: base64(value.bytes) };
     case 'variant':
       return { encoding: 'iceberg-variant', metadata: base64(value.metadata), data: base64(value.value) };
     case 'struct':
