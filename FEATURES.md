@@ -7,6 +7,12 @@
 - Connect an MCP client to an Iceberg REST catalog and page through namespaces and tables.
 - Inspect schemas, partition specifications, properties, references and snapshots.
 
+## Connect data sources
+
+- [Register named Parquet and Arrow datasets](GUIDE.md#query-parquet-and-arrow-datasets) from local files, in-memory buffers or pinned SeaweedFS receipts.
+- Join datasets to each other or to a retained Iceberg snapshot.
+- Return projected rows as JSON or an Arrow IPC stream for Polars and Daft.
+
 ## Read a specific version
 
 - Select columns and bound the number of rows returned from a table.

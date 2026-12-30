@@ -5,6 +5,10 @@ On this page
 - [Connect an MCP client](#connect-an-mcp-client)
 - [Environment variables](#environment-variables)
 
+Use [`--datasets FILE`](../GUIDE.md#register-files) to register named Parquet and Arrow files.
+Set a catalog URL or catalog type alongside the manifest to enable Iceberg joins.
+The server applies the same `LAKEHOUSE_MCP_*` limits in standalone, catalog and demo modes.
+
 The core install supports REST catalogs and local table storage. Install the relevant
 [provider packages](../GUIDE.md#optional-provider-packages) for cloud access.
 

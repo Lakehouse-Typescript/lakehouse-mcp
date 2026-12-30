@@ -97,9 +97,23 @@ export class ResponseRows {
   }
 }
 
+export class ArrowPayload {
+  readonly mimeType = 'application/vnd.apache.arrow.stream';
+  readonly encoding = 'base64';
+  readonly data: string;
+
+  constructor(bytes: Uint8Array) {
+    this.data = Buffer.from(bytes).toString('base64');
+  }
+}
+
 export function successResult(data: unknown, maxBytes: number): CallToolResult {
   const structuredContent = asRecord(jsonValue(data, new WeakSet()));
-  const text = JSON.stringify(structuredContent, null, 2);
+  // Send binary content once. Text clients get the schema and a pointer to the IPC stream.
+  const summary = data && typeof data === 'object' && 'arrow' in data && data.arrow instanceof ArrowPayload
+    ? { ...structuredContent, arrow: { ...data.arrow, data: 'See structuredContent.arrow.data' } }
+    : structuredContent;
+  const text = JSON.stringify(summary, null, 2);
   const response = {
     content: [{ type: 'text' as const, text }],
     structuredContent,

@@ -1,8 +1,8 @@
 # Lakehouse MCP
 
-Browse Apache Iceberg tables from a Model Context Protocol (MCP) client. Connect to a REST catalog to list namespaces, compare snapshots and run read-only SQL.
+Query Apache Iceberg, Parquet and Arrow from a Model Context Protocol (MCP) client. Join named files to an Iceberg snapshot with read-only SQL and return JSON rows or an Arrow stream.
 
-Node.js 22.15+ · [`lakehouse-mcp` on npm](https://www.npmjs.com/package/lakehouse-mcp) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
+Node.js 22.15+ · [`lakehouse-mcp` on npm](https://www.npmjs.com/package/lakehouse-mcp) · [Quick start](#quick-start) · [CLI](#connect-your-catalog) · [Features](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Quick start
 
@@ -35,6 +35,23 @@ Store `2` leads with 3,300 cents, followed by store `1` with 2,500. The
 `orders` snapshots to find the 1,500-cent sale that put Oslo ahead. The demo
 removes its temporary files on exit.
 
+### Join Parquet refunds to Iceberg orders
+
+The demo also includes Parquet `refunds` and Arrow `shipments`. Call
+`query_dataset` with these arguments to compare refunds to purchases.
+
+```json
+{
+  "dataset": "refunds",
+  "secondTable": { "namespace": ["analytics"], "table": "orders" },
+  "sql": "SELECT a.order_id, b.cents, a.refund_cents FROM lakehouse_table a JOIN lakehouse_second b ON a.order_id = b.id ORDER BY a.order_id"
+}
+```
+
+Order 1 received 500 cents back on a 2,500-cent purchase. Order 3 received
+200 cents back on 1,500. [Register your own files or approved SeaweedFS exports](GUIDE.md#query-parquet-and-arrow-datasets)
+with `--datasets datasets.json`. The dataset tools also run on their own.
+
 ### Connect your catalog
 
 Install the server locally and check its version and options.
@@ -64,6 +81,8 @@ Add this entry to your MCP client with your catalog URL, warehouse and a short-l
 ```
 
 Call `list_namespaces` with `{"limit":20}`. Pick a namespace from the result and pass it to `list_tables`. For `analytics`, use `{"namespace":["analytics"],"limit":20}`.
+
+The [client walkthrough](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/explore-iceberg-with-mcp.md) takes you from listing tables to running a read-only query.
 
 ## Guides
 

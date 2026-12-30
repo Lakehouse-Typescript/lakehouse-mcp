@@ -1,7 +1,7 @@
 {
   "name": "lakehouse-mcp",
   "version": "0.3.1",
-  "description": "Connect MCP clients to Apache Iceberg REST catalogs to discover tables, inspect snapshots, and run read-only SQL.",
+  "description": "Query Iceberg snapshots, Parquet files and Arrow datasets with read-only MCP tools.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -36,6 +36,8 @@
   "sideEffects": false,
   "keywords": [
     "apache-iceberg",
+    "apache-arrow",
+    "parquet",
     "iceberg",
     "lakehouse",
     "mcp",
@@ -74,8 +76,10 @@
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.5.0",
+    "arrow-typescript": ">=0.2.0",
     "iceberg-sql": ">=0.7.0",
     "iceberg-typescript": ">=0.8.0",
+    "parquet-typescript": ">=0.4.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

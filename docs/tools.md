@@ -12,6 +12,10 @@ On this page
 
 | Tool | What it returns |
 | --- | --- |
+| `list_datasets` | A page of configured Parquet and Arrow names, formats and descriptions. |
+| `describe_dataset` | Version, column types, file count, byte size and row count. |
+| `read_dataset` | A projected page with a version and continuation offset. |
+| `query_dataset` | Read-only SQL over a named dataset and an optional second dataset or Iceberg snapshot. |
 | `list_namespaces` | A page of namespaces below a parent, or top-level namespaces. |
 | `list_tables` | A page of table identifiers in one namespace. |
 | `describe_table` | Schema, partition spec, properties, refs, and current snapshot. |
@@ -22,6 +26,10 @@ On this page
 | `read_snapshot_changes` | A page of logical row changes between two retained snapshots. |
 | `query_table` | Bounded read-only SQL results from one or two selected tables. |
 | `read_metadata_table` | Iceberg metadata such as snapshots, refs, files, manifests, and partitions. |
+
+[Dataset tools](../GUIDE.md#query-parquet-and-arrow-datasets) appear with `--demo` or configured datasets.
+For an Arrow IPC stream, pass `"output":"arrow"` to `read_table`, `query_table`, `read_dataset` or `query_dataset`.
+The [client example](../GUIDE.md#return-an-arrow-stream) decodes the stream in Polars and Daft.
 
 Every exposed tool is read-only. SQL runs in a restricted session that can see only the
 tables selected for that call. The server applies result row, scanned row, memory,

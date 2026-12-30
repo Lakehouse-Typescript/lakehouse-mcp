@@ -3,6 +3,7 @@
 [Project overview and quick start](README.md)
 
 - [Find a table](#find-a-table)
+- [Query Parquet and Arrow datasets](#query-parquet-and-arrow-datasets)
 - [Check the local installation](#check-the-local-installation)
 - [Embed the server](#embed-the-server)
 - [Guides](#guides)
@@ -31,6 +32,127 @@ Keep the `identifier` and `snapshotId` from the structured content of
 returns the selected snapshot as an exact decimal string. An empty table
 starts with `snapshotId: null`. To repeat a preview of the same data, pass
 the returned ID as `snapshotId` on your next call.
+
+## Query Parquet and Arrow datasets
+
+Launch `lakehouse-mcp --demo` to try the full workflow offline. Call
+`list_datasets` to find Parquet `refunds` and Arrow `shipments`. These
+arguments for `query_dataset` join the two using their exact order IDs.
+
+```json
+{
+  "dataset": "refunds",
+  "secondDataset": { "dataset": "shipments" },
+  "sql": "SELECT a.order_id, b.carrier, a.refund_cents FROM lakehouse_table a JOIN lakehouse_second b ON a.order_id = b.order_id ORDER BY a.order_id"
+}
+```
+
+Order 1 went by bike and received a 500-cent refund. Order 3 went by rail
+and received 200 cents. To compare refunds with the original purchases,
+choose an Iceberg table as the second input.
+
+```json
+{
+  "dataset": "refunds",
+  "secondTable": { "namespace": ["analytics"], "table": "orders" },
+  "sql": "SELECT a.order_id, b.cents, a.refund_cents FROM lakehouse_table a JOIN lakehouse_second b ON a.order_id = b.id ORDER BY a.order_id"
+}
+```
+
+The response includes the dataset `version` and `secondTable.snapshotId`.
+Pass those values back on the corresponding inputs to repeat the query.
+The second input accepts either a dataset and optional version or an
+Iceberg table and optional `snapshotId` or `ref`.
+
+### Register files
+
+Save a manifest like this as `datasets.json` beside the data.
+
+```json
+{
+  "datasets": [
+    { "name": "sales", "format": "parquet", "files": ["part-0.parquet", "part-1.parquet"] },
+    { "name": "stores", "format": "arrow", "files": ["stores.arrow"], "description": "Store directory" }
+  ]
+}
+```
+
+Run `lakehouse-mcp --datasets datasets.json` for the four dataset tools.
+Set the REST or Glue catalog environment variables to add the Iceberg tools,
+or use `--demo --datasets datasets.json` to join your files to sample tables.
+The server resolves file names relative to the manifest. Clients select
+datasets by name. File locations and storage endpoints stay on the server.
+
+1. Call `list_datasets` with `{}` to see names, formats and descriptions.
+2. Call `describe_dataset` with `{"dataset":"sales"}` to get the schema,
+   version, file count, byte size and exact row count.
+3. Call `read_dataset` with `{"dataset":"sales","columns":["order_id"],"limit":20}`.
+   Copy `version` and pass `nextOffset` as `offset` for each following page.
+   A changed version prompts a fresh read. A final page has `nextOffset: null`.
+4. Call `query_dataset` with `{"dataset":"sales","sql":"SELECT COUNT(*) AS n FROM lakehouse_table"}`.
+   A whole-dataset count uses the verified file counts. Filtered queries scan data.
+
+Each dataset contains 1 to 256 ordered files with compatible flat scalar
+schemas. Choose names starting with a letter or underscore, followed by
+letters, digits, underscores or hyphens, up to 128 ASCII characters.
+Use Arrow IPC files for efficient remote previews and column projection.
+IPC streams support sequential input and require a full counting pass on
+open. Parquet uses the installed `parquet-typescript` reader. Prefer standard
+logical timestamps, local times up to microsecond precision and decimals up
+to 38 digits. The server reports incompatible schemas before returning rows.
+
+### Read approved SeaweedFS exports
+
+Save the JSON array returned by `runtime.artifacts(sessionId)` from
+[Omnigent](https://github.com/Lakehouse-Typescript/omnigent-typescript)
+or an array of [SeaweedFS](https://github.com/Lakehouse-Typescript/seaweedfs-typescript)
+`filer.reference(path)` results as `sales-receipts.json`. Use one format and
+the intended file order. Add this entry to your manifest's `datasets` array.
+
+```json
+{
+  "name": "approved_sales",
+  "format": "parquet",
+  "filerUrl": "https://filer.example.com",
+  "receipts": "sales-receipts.json"
+}
+```
+
+Each reference has a canonical `seaweedfs:///` URI, a byte `size` and a quoted
+strong `eTag`. The server checks each range against the ETag, size and exact
+byte interval. It also verifies the optional `rows` and `format` fields.
+The optional SHA-256 value contributes to the version identity. Full-file
+hash verification belongs in the publication step so reads can stay ranged.
+Use HTTPS or loopback HTTP. Restart with the next approved receipt set to
+refresh the dataset. Manifest and receipt files each support up to 4 MiB.
+
+### Return an Arrow stream
+
+Add `"output":"arrow"` to `read_dataset`, `query_dataset`, `read_table` or
+`query_table`. The default is JSON. For Arrow, the MCP client receives
+a base64 IPC stream at `structuredContent.arrow.data`. Read it with
+[Polars](https://github.com/Lakehouse-Typescript/polars-typescript) or
+[Daft](https://github.com/Lakehouse-Typescript/daft-typescript).
+
+```js
+import { readIpc } from "polars-typescript";
+import { readArrow } from "daft-typescript";
+
+const result = await client.callTool({
+  name: "read_dataset",
+  arguments: { dataset: "refunds", output: "arrow" }
+});
+if (result.isError) throw new Error(result.content[0].text);
+const bytes = Buffer.from(result.structuredContent.arrow.data, "base64");
+const frame = readIpc(bytes);
+const rows = await readArrow(bytes).collect();
+```
+
+Arrow preserves exact signed 64-bit IDs, nulls and scalar column types,
+including the schema of an empty result. JSON represents large integers
+and exact decimals as strings. Both formats share the configured SQL,
+row, memory, deadline and response limits. For larger results, select
+a smaller page or project fewer columns.
 
 ## Check the local installation
 
@@ -71,6 +193,26 @@ In TypeScript, use `await using server = createServer(config)` inside the
 scope that owns the transport. Scope exit waits for `server.close()` even
 when the caller throws.
 
+For a dataset-only server, pass immutable buffers or pinned file references.
+This example uses a Polars data frame and receipts from an Omnigent runtime.
+
+```ts
+import { bufferDataset, createServer, loadDatasetConfig, seaweedDataset } from "lakehouse-mcp";
+
+const datasets = [
+  bufferDataset("stores", "arrow", frame.writeIpc()),
+  seaweedDataset("sales", "parquet", filerUrl, runtime.artifacts(sessionId)),
+];
+const server = createServer(loadDatasetConfig(datasets));
+```
+
+To combine files with a configured catalog, use
+`createServer({ ...loadConfig(), datasets: await loadDatasets("datasets.json") })`.
+Import all three functions from `lakehouse-mcp`. Custom adapters can implement
+`Dataset.open(context)` to supply an ordered set of range readers, an opaque
+version and an optional `close()`. The server closes the view after each call,
+including query errors and cancellation.
+
 ## Guides
 
 [Guide index](docs/index.md)
@@ -97,8 +239,8 @@ npm install @azure/identity
 
 | Import | Use |
 | --- | --- |
-| `lakehouse-mcp` | Create a server from configuration |
-| `lakehouse-mcp/config` | `loadConfig` and `LakehouseMcpConfig` |
+| `lakehouse-mcp` | Create a server, load a manifest, or register buffer and SeaweedFS datasets |
+| `lakehouse-mcp/config` | `loadConfig`, `loadDatasetConfig` and `LakehouseMcpConfig` |
 | `lakehouse-mcp/server` | `createServer` for an embedded transport |
 | `lakehouse-mcp/errors` | Public error definitions |
 | `lakehouse-mcp/package.json` | Installed package metadata |

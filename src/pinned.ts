@@ -11,7 +11,7 @@ export interface Pair {
   response: { snapshotId: string; secondTable: { identifier: TableIdentifier; snapshotId: string } };
 }
 
-function pin(table: RestTable, selection: Selection): Pinned {
+export function pin(table: RestTable, selection: Selection): Pinned {
   const snapshot = selectSnapshot(table.metadata, selection);
   if (!snapshot) throw new Error('Each selected table needs a retained snapshot.');
   return { table, snapshotId: snapshot['snapshot-id'] };
@@ -65,9 +65,15 @@ export function basicJoin(plan: PlanStep, sql: string): boolean {
 export function registerPair(
   session: SqlSession, pair: Pair, config: LakehouseMcpConfig, nativeJoinLimit: boolean,
 ): SqlSession {
+  const source = ({ table, snapshotId }: Pinned) => icebergSource(table, { snapshotId, useSnapshotSchema: true });
+  return registerSources(session, source(pair.first), source(pair.second), config, nativeJoinLimit);
+}
+
+export function registerSources(
+  session: SqlSession, first: TableProvider, second: TableProvider, config: LakehouseMcpConfig, nativeJoinLimit: boolean,
+): SqlSession {
   const counts: [number, number] = [0, 0];
-  function provider({ table, snapshotId }: Pinned, index: 0 | 1): TableProvider {
-    const source = icebergSource(table, { snapshotId, useSnapshotSchema: true });
+  function provider(source: TableProvider, index: 0 | 1): TableProvider {
     // Expose only data columns and the pinned scan. SQL cannot rebind a ref
     // or access the source's metadata tables through either registration.
     return {
@@ -87,6 +93,6 @@ export function registerPair(
       },
     };
   }
-  return session.register('lakehouse_table', provider(pair.first, 0))
-    .register('lakehouse_second', provider(pair.second, 1));
+  return session.register('lakehouse_table', provider(first, 0))
+    .register('lakehouse_second', provider(second, 1));
 }

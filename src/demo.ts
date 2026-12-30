@@ -3,8 +3,11 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { defineSchema, required, stringifyIcebergJson } from 'iceberg-typescript';
+import { writeParquet } from 'parquet-typescript';
+import { encodeArrow } from './datasets/arrow.js';
+import { bufferDataset } from './datasets/buffer.js';
 import { LocalTable } from 'iceberg-typescript/table';
-import { loadConfig, type LakehouseMcpConfig } from './config.js';
+import { loadConfig, readLimits, type LakehouseMcpConfig } from './config.js';
 
 const origin = 'https://demo.invalid';
 const namespace = ['analytics'];
@@ -59,6 +62,16 @@ export async function demoConfig(): Promise<LakehouseMcpConfig> {
 
   return {
     ...loadConfig({ ICEBERG_CATALOG_URL: origin, ICEBERG_ALLOW_LOCAL_FILE_IO: 'true' }),
+    ...readLimits(process.env),
+    datasets: [
+      bufferDataset('refunds', 'parquet', writeParquet([
+        { name: 'order_id', type: 'long', required: true },
+        { name: 'refund_cents', type: 'int', required: true },
+      ], [{ order_id: 1n, refund_cents: 500 }, { order_id: 3n, refund_cents: 200 }])),
+      bufferDataset('shipments', 'arrow', encodeArrow([
+        { key: 'order_id', type: 'bigint' }, { key: 'carrier', type: 'string' },
+      ], [[1n, 'bike'], [2n, 'rail'], [3n, 'rail']], 8192)),
+    ],
     catalogFetch: catalogTransport(new Map<string, LocalTable>([['orders', orders], ['stores', cities]])),
   };
 }

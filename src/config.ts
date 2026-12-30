@@ -5,10 +5,13 @@ import type {
   RestOAuth2Options,
   RestS3Options,
 } from 'iceberg-typescript/rest';
-type LakehouseMcpCatalogType = 'rest' | 'aws-glue';
+import type { Dataset } from './datasets/types.js';
+
+type LakehouseMcpCatalogType = 'rest' | 'aws-glue' | 'datasets';
 
 export interface LakehouseMcpConfig {
   readonly catalogType: LakehouseMcpCatalogType;
+  readonly datasets?: readonly Dataset[];
   readonly catalogUrl?: string;
   /** Custom REST transport for embedded catalogs. */
   readonly catalogFetch?: typeof fetch;
@@ -576,6 +579,22 @@ export function loadConfig(environment: Environment = process.env): LakehouseMcp
     } }),
     ...(useStorageProvider('azure') && { azure: { credentials: azureCredentials } }),
     allowLocalFileIO: booleanValue(environment, 'ICEBERG_ALLOW_LOCAL_FILE_IO'),
+    ...readLimits(environment),
+    secrets: secretRegistry.secrets,
+  };
+}
+
+export function loadDatasetConfig(
+  datasets: readonly Dataset[], environment: Environment = process.env,
+): LakehouseMcpConfig {
+  if (!datasets.length) {
+    throw new Error('Configure at least one dataset.');
+  }
+  return { catalogType: 'datasets', datasets, allowLocalFileIO: false, ...readLimits(environment), secrets: [] };
+}
+
+export function readLimits(environment: Environment) {
+  return {
     timeoutMs: integerValue(
       environment,
       'LAKEHOUSE_MCP_TIMEOUT_MS',
@@ -625,6 +644,5 @@ export function loadConfig(environment: Environment = process.env): LakehouseMcp
       1_000,
       32_768,
     ),
-    secrets: secretRegistry.secrets,
   };
 }
