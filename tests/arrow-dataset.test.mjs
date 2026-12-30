@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as arrow from 'arrow-typescript';
 import {
   Table, decimal as arrowDecimal, field, list, schema, tableFromArrays, tableFromIPC,
   tableToIPC, timestamp as arrowTimestamp, vectorFromArray,
@@ -9,6 +10,7 @@ import { encodeArrow, openArrow } from '../dist/datasets/arrow.js';
 import { ResponseSizeError } from '../dist/error-definitions.js';
 
 const budget = 1024 * 1024;
+const rangeStreams = 'openIPCRangeStream' in arrow;
 const context = {
   maxWorkingMemoryBytes: budget, maxScannedRows: 100, signal: new AbortController().signal,
 };
@@ -93,14 +95,72 @@ test('ranged reads skip unselected file payloads and count scans reuse the valid
   await assert.rejects(Array.fromAsync(provider.scan({ columns: [provider.columns[1]] })), /limit/);
 });
 
-test('large IPC streams read in chunks across multiple record batches', async () => {
+test('large IPC streams use bounded reads across multiple record batches', async () => {
   const table = tableFromArrays({ body: ['€'.repeat(30_000)] });
   const bytes = tableToIPC(table.concat(table), 'stream');
-  const input = file(bytes, (_offset, length) => assert.ok(length <= 65536));
+  const reads = [];
+  const input = file(bytes, (_offset, length) => {
+    reads.push(length);
+    // One selected UTF-8 buffer plus its two int32 offsets, or a sequential chunk.
+    assert.ok(length <= (rangeStreams ? 90_008 : 65_536));
+  });
   const { provider, rowCount } = await openArrow([input], context);
   assert.equal(rowCount, 2n);
+  if (rangeStreams) {
+    assert.ok(reads.reduce((a, b) => a + b, 0) < 1024);
+  }
   const rows = await query(provider, 'select body from events');
   assert.deepEqual(rows, [['€'.repeat(30_000)], ['€'.repeat(30_000)]]);
+});
+
+test('stream projections preserve requested order, dictionaries and exact IDs across batches', async () => {
+  const table = tableFromArrays({
+    id: BigInt64Array.of(9007199254740993n, -2n),
+    payload: ['x'.repeat(120_000), null], area: ['東京', null],
+  });
+  for (const compression of [undefined, 'lz4', 'zstd']) {
+    const bytes = tableToIPC(table.concat(table), 'stream', { dictionaryColumns: ['area'], compression });
+    let traffic = 0;
+    const input = file(bytes, (_offset, length) => { traffic += length; });
+    const { provider } = await openArrow([input], {
+      ...context, maxWorkingMemoryBytes: rangeStreams ? 16_384 : budget,
+    });
+    const metadata = traffic;
+    assert.deepEqual(await query(provider, 'select count(*) from events'), [[4n]]);
+    assert.equal(traffic, metadata);
+    const rows = [['東京', 9007199254740993n], [null, -2n]];
+    assert.deepEqual(await query(provider, 'select area, id from events'), [...rows, ...rows]);
+    if (rangeStreams) {
+      assert.ok(traffic < 8192);
+      await assert.rejects(Array.fromAsync(provider.scan({ columns: [provider.columns[1]] })), /limit/);
+      assert.ok(traffic < 12_288);
+    }
+  }
+});
+
+test('each pinned file reuses its own metadata while fresh scans read the selected data', async () => {
+  for (const format of ['file', 'stream']) {
+    const reads = [[], []];
+    const files = reads.map((ranges, i) => {
+      const bytes = tableToIPC(tableFromArrays({ id: Int32Array.of(41 + i) }), format);
+      return file(bytes, (offset, length) => ranges.push([offset, length]));
+    });
+    const { provider } = await openArrow(files, context);
+    const opening = reads.map(ranges => ranges.splice(0));
+    for (let i = 0; i < 2; i++) {
+      assert.deepEqual(await query(provider, 'select id from events'), [[41], [42]]);
+      for (const [j, ranges] of reads.entries()) {
+        if (format === 'file' || rangeStreams) {
+          assert.equal(ranges.length, 1);
+          assert.equal(ranges[0][1], 4);
+          assert.ok(!opening[j].some(([start]) => start === ranges[0][0]));
+        } else {
+          assert.deepEqual(ranges, [[0, files[j].size]]);
+        }
+        ranges.length = 0;
+      }
+    }
+  }
 });
 
 test('unsigned integers, dates, time and timestamps keep exact SQL units', async () => {
@@ -167,7 +227,14 @@ test('abort signals stop metadata and projected range reads', async () => {
 
 test('Arrow enforces memory and response limits and rejects unsupported output or coercion', async () => {
   const bytes = tableToIPC(tableFromArrays({ body: ['x'.repeat(8192)] }));
-  await assert.rejects(openArrow([file(bytes)], { ...context, maxWorkingMemoryBytes: 4096 }), /limit/);
+  const opening = openArrow([file(bytes)], { ...context, maxWorkingMemoryBytes: 4096 });
+  if (rangeStreams) {
+    const { provider, rowCount } = await opening;
+    assert.equal(rowCount, 1n);
+    await assert.rejects(Array.fromAsync(provider.scan({ columns: provider.columns })), /limit/);
+  } else {
+    await assert.rejects(opening, /limit/);
+  }
   const encoded = encodeArrow(columns, [], budget);
   assert.throws(() => encodeArrow(columns, [], encoded.byteLength - 1), ResponseSizeError);
   assert.deepEqual(encodeArrow(columns, [], encoded.byteLength), encoded);

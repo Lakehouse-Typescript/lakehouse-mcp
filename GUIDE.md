@@ -95,9 +95,11 @@ datasets by name. File locations and storage endpoints stay on the server.
 Each dataset contains 1 to 256 ordered files with compatible flat scalar
 schemas. Choose names starting with a letter or underscore, followed by
 letters, digits, underscores or hyphens, up to 128 ASCII characters.
-Use Arrow IPC files for efficient remote previews and column projection.
-IPC streams support sequential input and require a full counting pass on
-open. Parquet uses the installed `parquet-typescript` reader. Prefer standard
+Arrow IPC files support remote previews and column projection. With an Arrow
+reader that exports `openIPCRangeStream`, stored IPC streams use message headers
+to count rows and fetch only the selected column buffers during a scan. Earlier
+readers use sequential chunks for streams. Parquet uses the installed
+`parquet-typescript` reader. Prefer standard
 logical timestamps, local times up to microsecond precision and decimals up
 to 38 digits. The server reports incompatible schemas before returning rows.
 
@@ -205,6 +207,27 @@ const datasets = [
 ];
 const server = createServer(loadDatasetConfig(datasets));
 ```
+
+### Reopen object snapshots
+
+Save the receipts from an [OpenDAL](https://github.com/Lakehouse-Typescript/opendal-typescript)
+operator or an [S3 storage reader](https://github.com/Lakehouse-Typescript/s3-typescript)
+in publication order. After a restart, the same receipts work with either reader
+configured for that bucket and root. This example uses an OpenDAL operator.
+
+```ts
+import { createServer, loadDatasetConfig, snapshotDataset } from "lakehouse-mcp";
+
+const path = "daily/sales.parquet";
+const saved = JSON.stringify([operator.snapshot(path, await operator.stat(path))]);
+const sales = snapshotDataset("sales", "parquet", operator, JSON.parse(saved));
+const server = createServer(loadDatasetConfig([sales]));
+```
+
+The application selects the reader and keeps it open across calls. MCP closes
+each snapshot handle after the request. For an embedded store, use
+`createSnapshotReader(store, { bucket, root })` from `s3-typescript/storage`.
+The ordered receipts determine the dataset version used for pagination.
 
 To combine files with a configured catalog, use
 `createServer({ ...loadConfig(), datasets: await loadDatasets("datasets.json") })`.

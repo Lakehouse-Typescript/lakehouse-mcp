@@ -1,5 +1,5 @@
 import {
-  createIPCMessageReader, openIPCFileAsync, readIPCStream, schemaEquals,
+  openIPCFileAsync, schemaEquals,
   type DataType, type IPCReadOptions, type IPCRangeSource, type RecordBatch,
   type Schema, type Vector,
 } from 'arrow-typescript';
@@ -7,6 +7,7 @@ import {
   binary, date, decimal, time, timestamp,
   type ColumnVector, type IcebergColumn, type SqlValue, type TableProvider,
 } from 'iceberg-sql';
+import { inspectStream, streamBatches, supportsRangeStreams } from './arrow-stream.js';
 import { checkRange } from './files-range.js';
 import type { DatasetContext, DatasetFile } from './types.js';
 
@@ -118,69 +119,37 @@ function sqlVector(vector: Vector, offset: number): ColumnVector {
   };
 }
 
-function source(file: DatasetFile, context: DatasetContext) {
+type Index = Map<number, Uint8Array>;
+
+// Within a pinned dataset view, reuse the header ranges fetched while counting.
+// Only the metadata pass receives a budget, shared across all input files.
+function source(file: DatasetFile, context: DatasetContext, index: Index, budget?: { left: number }) {
   return {
     size: file.size,
-    async readAt(offset: number, length: number) {
-      const signal = checkRange(context, file.size, offset, length);
+    async readAt(offset: number, length: number, request?: AbortSignal) {
+      const signal = checkRange(context, file.size, offset, length, request);
+      const cached = index.get(offset);
+      if (cached && length <= cached.byteLength) {
+        return cached.subarray(0, length);
+      }
       const bytes = await file.read(offset, length, signal);
       signal.throwIfAborted();
       if (bytes.byteLength !== length) {
         throw new Error('Incomplete Arrow range read.');
       }
-      return bytes;
-    },
-  };
-}
-
-// The schema and zero-column count use separate readers. Reuse the index ranges
-// within this file's preflight without retaining footers across the dataset.
-function indexSource(input: IPCRangeSource, prefix: Uint8Array, limit: number, signal: AbortSignal) {
-  const ranges = new Map([[0, prefix]]);
-  return {
-    size: input.size,
-    async readAt(offset: number, length: number) {
-      signal.throwIfAborted();
-      const cached = ranges.get(offset);
-      if (cached && length <= cached.byteLength) {
-        return cached.subarray(0, length);
-      }
-      const bytes = await input.readAt(offset, length);
-      if (length <= limit && ranges.size < 3) {
-        ranges.set(offset, bytes);
-        limit -= length;
+      // Allow for small range entries and detach views into larger provider buffers.
+      const cost = length + 128;
+      if (budget && cost <= budget.left) {
+        budget.left -= cost;
+        index.set(offset, new Uint8Array(bytes));
       }
       return bytes;
     },
   };
-}
-
-// Read the stream schema separately so streams with no record batches retain their types.
-async function streamSchema(input: IPCRangeSource, prefix: Uint8Array, limit: number) {
-  const view = new DataView(prefix.buffer, prefix.byteOffset, prefix.byteLength);
-  const first = view.getInt32(0, true);
-  const length = first === -1 ? view.getInt32(4, true) : first;
-  if (length <= 0 || length > limit) {
-    throw new RangeError('Invalid Arrow schema length or metadata limit exceeded.');
-  }
-  const header = await input.readAt(first === -1 ? 8 : 4, length);
-  const reader = createIPCMessageReader({ maxMetadataBytes: limit, maxBodyBytes: 0 });
-  reader.read(header, new Uint8Array());
-  if (!reader.schema) {
-    throw new Error('Arrow stream is missing its schema.');
-  }
-  return reader.schema;
-}
-
-async function* chunks(input: IPCRangeSource, limit: number) {
-  const size = Math.min(limit, 64 * 1024);
-  for (let offset = 0; offset < input.size; offset += size) {
-    yield await input.readAt(offset, Math.min(size, input.size - offset));
-  }
 }
 
 async function* batches(
-  input: IPCRangeSource, isFile: boolean, options: IPCReadOptions, limit: number,
+  input: IPCRangeSource, isFile: boolean, options: IPCReadOptions, limit: number, signal: AbortSignal,
 ): AsyncGenerator<RecordBatch> {
   if (isFile) {
     // A projected batch can be small even when the full body spans many megabytes.
@@ -201,8 +170,18 @@ async function* batches(
       yield await reader.readBatch(index);
     }
   } else {
-    yield* readIPCStream(chunks(input, limit), options);
+    yield* streamBatches(input, options, limit, signal);
   }
+}
+
+async function inspectFile(input: IPCRangeSource, limits: IPCReadOptions, limit: number, signal: AbortSignal) {
+  const { schema } = await openIPCFileAsync(input, limits);
+  let rows = 0n;
+  for await (const batch of batches(input, true, { ...limits, columns: [] }, limit, signal)) {
+    signal.throwIfAborted();
+    rows += BigInt(batch.numRows);
+  }
+  return { schema, rows };
 }
 
 export async function openArrow(
@@ -215,31 +194,28 @@ export async function openArrow(
     throw new RangeError('Arrow dataset memory or row limit is too small.');
   }
   const limits = { maxBodyBytes: limit, maxMetadataBytes: limit, maxDecodedBytes: limit };
-  const parts: { file: DatasetFile; isFile: boolean; rows: bigint }[] = [];
+  const budget = { left: Math.min(limit, 256 * 1024) };
+  const parts: { file: DatasetFile; index: Index; isFile: boolean; rows: bigint }[] = [];
   let schema: Schema | undefined;
   let rowCount = 0n;
   for (const file of files) {
-    const data = source(file, context);
+    const index: Index = new Map();
+    const data = source(file, context, index, budget);
     const prefix = await data.readAt(0, 8);
     const isFile = Buffer.from(prefix).toString('latin1', 0, 6) === 'ARROW1';
-    const input = isFile ? indexSource(data, prefix, limit, context.signal) : data;
-    const current = isFile
-      ? (await openIPCFileAsync(input, limits)).schema
-      : await streamSchema(input, prefix, limit);
+    const input = isFile || supportsRangeStreams ? data : source(file, context, index);
+    const { schema: current, rows } = isFile
+      ? await inspectFile(input, limits, limit, context.signal)
+      : await inspectStream(input, prefix, limits, limit, context.signal);
     if (schema && !schemaEquals(schema.fields, current.fields)) {
       throw new Error('Arrow dataset files must share the same schema.');
     }
     schema ??= current;
-    let rows = 0n;
-    for await (const batch of batches(input, isFile, { ...limits, columns: [] }, limit)) {
-      context.signal.throwIfAborted();
-      rows += BigInt(batch.numRows);
-    }
     if (file.expectedRows !== undefined && (!Number.isSafeInteger(file.expectedRows) || rows !== BigInt(file.expectedRows))) {
       throw new Error('Arrow row count does not match the publication receipt.');
     }
     rowCount += rows;
-    parts.push({ file, isFile, rows });
+    parts.push({ file, index, isFile, rows });
   }
   if (!schema) {
     throw new Error('An Arrow dataset requires at least one file.');
@@ -257,10 +233,10 @@ export async function openArrow(
         return;
       }
       const options = { ...limits, columns: request.columns.map(({ name }) => name) };
-      for (const { file, isFile, rows } of parts) {
-        const input = source(file, { ...context, signal });
+      for (const { file, index, isFile, rows } of parts) {
+        const input = source(file, { ...context, signal }, index);
         let seen = 0n;
-        for await (const batch of batches(input, isFile, options, limit)) {
+        for await (const batch of batches(input, isFile, options, limit, signal)) {
           seen += BigInt(batch.numRows);
           for (let offset = 0; offset < batch.numRows; offset += batchRows) {
             signal.throwIfAborted();
