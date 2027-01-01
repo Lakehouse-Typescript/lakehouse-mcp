@@ -1,6 +1,6 @@
 # Lakehouse MCP features
 
-[Quick start](README.md#quick-start) · [lakehouse-mcp](README.md)
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [CLI](README.md#connect-your-catalog) · [Guide](GUIDE.md)
 
 ## Discover tables
 

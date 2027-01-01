@@ -8,7 +8,7 @@ Node.js 22.15+ · [`lakehouse-mcp` on npm](https://www.npmjs.com/package/lakehou
 
 ### Try the offline demo
 
-Start with the sample orders in a temporary Iceberg catalog. Configure your
+Explore the sample orders by listing the tables in `analytics` and querying a temporary Iceberg catalog. Configure your
 MCP client to launch `npx lakehouse-mcp --demo`. If your client uses JSON,
 add this entry and connect.
 
@@ -86,7 +86,18 @@ The [client walkthrough](https://github.com/Lakehouse-Typescript/lakehouse-ecosy
 
 ## Install from source
 
-From the repository root, install this checkout in a temporary project. The last command prints the version of the installed `lakehouse-mcp` CLI.
+### Run the local CLI
+
+After `npm install` and `npm run build` in the repository root, use these commands to see the options and version for `lakehouse-mcp`.
+
+```sh
+npm run --silent cli -- --help
+npm run --silent cli -- --version
+```
+
+### Test the npm archive
+
+Pack the checkout and install the archive in a temporary project. The final command prints the version of `lakehouse-mcp` from that project.
 
 ```sh
 npm install

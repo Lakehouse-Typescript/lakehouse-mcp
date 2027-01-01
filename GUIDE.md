@@ -1,6 +1,6 @@
 # Lakehouse MCP tools, providers and server APIs
 
-[Project overview and quick start](README.md)
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [CLI](README.md#connect-your-catalog) · [Features](FEATURES.md)
 
 - [Find a table](#find-a-table)
 - [Query Parquet and Arrow datasets](#query-parquet-and-arrow-datasets)

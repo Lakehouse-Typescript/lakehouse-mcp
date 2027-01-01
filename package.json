@@ -52,6 +52,7 @@
     "lakehouse-mcp": "dist/index.js"
   },
   "files": [
+    "docs/*.md",
     "dist/",
     "!dist/**/*.js.map",
     "README.md",
@@ -63,6 +64,7 @@
     "node": ">=22.15.0"
   },
   "scripts": {
+    "cli": "node dist/index.js",
     "test:readme-installs": "node scripts/check-readme-installs.mjs",
     "build": "tsc -p tsconfig.json",
     "lint": "node scripts/lint.mjs && npm run lint:errors",

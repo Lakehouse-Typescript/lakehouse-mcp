@@ -1,5 +1,7 @@
 # Tools and queries
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#connect-your-catalog) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
 On this page
 
 - [Discover a table](#discover-a-table)

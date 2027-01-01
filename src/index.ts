@@ -18,7 +18,7 @@ Use --demo for analytics.orders, analytics.stores, Parquet refunds and Arrow shi
 Use --datasets FILE for named Parquet and Arrow datasets, alone or alongside a catalog.
 
   -h, --help     Show this help
-  -v, --version  Print the package version
+  -v, --version  Print the installed version
 
 Example:
   lakehouse-mcp --demo
