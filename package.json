@@ -1,6 +1,6 @@
 {
   "name": "lakehouse-mcp",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Query Iceberg snapshots, Parquet files and Arrow datasets with read-only MCP tools.",
   "license": "Apache-2.0",
   "repository": {
