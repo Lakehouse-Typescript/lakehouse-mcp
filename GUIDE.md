@@ -191,6 +191,30 @@ const server = createServer(loadConfig({
 Connect the returned server to your MCP transport. Configuration can also be
 loaded from the process environment with `loadConfig()`.
 
+To set budgets in code, pass numeric overrides to either
+`loadConfig(environment, overrides)` or `loadDatasetConfig(datasets, environment, overrides)`.
+Each explicit value takes precedence over the environment. The remaining fields
+use `DEFAULT_MCP_LIMITS`. Preview the same frozen settings with `resolveMcpLimits`.
+
+```ts
+import { createServer, loadConfig, resolveMcpLimits, type LakehouseMcpLimits } from "lakehouse-mcp";
+
+const env = { ICEBERG_CATALOG_URL: "https://catalog.example.com", LAKEHOUSE_MCP_TIMEOUT_MS: "5000" };
+const overrides = { maxResultRows: 25 } satisfies Partial<LakehouseMcpLimits>;
+const limits = resolveMcpLimits(overrides, env);
+console.log(limits.maxResultRows, limits.timeoutMs); // 25 5000
+const config = loadConfig(env, overrides);
+await using server = createServer(config);
+console.log(server.limits.maxResultRows); // 25
+```
+
+`server.limits` is a frozen snapshot of the seven numeric budgets. You can log
+it separately from connection settings. The read and query tools advertise
+their default row count and server cap through `listTools()`.
+
+A query with 25 matches returns 25 rows and `truncated: false`. With more matches,
+the server reads one extra row to set `truncated: true` and still returns 25 rows.
+
 In TypeScript, use `await using server = createServer(config)` inside the
 scope that owns the transport. Scope exit waits for `server.close()` even
 when the caller throws.
@@ -263,7 +287,7 @@ npm install @azure/identity
 | Import | Use |
 | --- | --- |
 | `lakehouse-mcp` | Create a server, load a manifest, or register buffer and SeaweedFS datasets |
-| `lakehouse-mcp/config` | `loadConfig`, `loadDatasetConfig` and `LakehouseMcpConfig` |
+| `lakehouse-mcp/config` | Load a catalog or dataset configuration, or inspect `DEFAULT_MCP_LIMITS` and `resolveMcpLimits` |
 | `lakehouse-mcp/server` | `createServer` for an embedded transport |
 | `lakehouse-mcp/errors` | Public error definitions |
 | `lakehouse-mcp/package.json` | Installed package metadata |

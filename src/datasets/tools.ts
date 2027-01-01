@@ -7,8 +7,8 @@ import { isWholeTableCount } from '../metadata-count.js';
 import { pin, registerSources } from '../pinned.js';
 import { executeQuery, newSession, supportsJoinLimit } from '../query.js';
 import {
-  nextPageOffset, offsetSchema, operationSignal, outputSchema, quoteIdentifier, rowLimit,
-  rowLimitSchema, secondTableField, snapshotSelection, toolResult,
+  nextPageOffset, offsetSchema, operationSignal, previewRows, quoteIdentifier, rowLimit,
+  rowLimitSchema, secondTableField, snapshotSelection, sqlStatementSchema, toolResult,
 } from '../tool-support.js';
 import { checkVersion, datasetRegistry, type DatasetView } from './registry.js';
 import { datasetName, type Dataset, type DatasetContext } from './types.js';
@@ -18,13 +18,14 @@ const selection = {
   dataset: z.string().regex(datasetName).describe('Configured name from list_datasets.'),
   version: z.string().min(1).max(256).optional().describe('Require this exact dataset version.'),
 };
-const resultFields = { limit: rowLimitSchema, maxRows: rowLimitSchema, output: outputSchema };
 const identity = ({ dataset, version, format }: DatasetView) => ({ dataset, version, format });
 
 export function registerDatasetTools(
   server: McpServer, config: LakehouseMcpConfig, datasets: readonly Dataset[], connection: CatalogConnection,
 ) {
   const { listing, withDataset } = datasetRegistry(datasets);
+  const readRows = previewRows('read', config.maxResultRows);
+  const queryRows = previewRows('query', config.maxResultRows);
   const context = (signal: AbortSignal): DatasetContext => ({
     signal: operationSignal(signal, config.timeoutMs),
     maxWorkingMemoryBytes: config.maxWorkingMemoryBytes,
@@ -55,7 +56,7 @@ export function registerDatasetTools(
     title: 'Read rows from a named dataset',
     description: 'Page through Parquet or Arrow rows. For the next page, send both nextOffset as offset and version.',
     inputSchema: z.strictObject({
-      ...selection, ...resultFields, offset: offsetSchema,
+      ...selection, ...readRows.fields, offset: offsetSchema,
       columns: z.array(z.string().min(1).max(255)).min(1).max(100).optional(),
     }),
     annotations,
@@ -63,7 +64,7 @@ export function registerDatasetTools(
     if (args.offset && !args.version) {
       throw new Error('Supply the dataset version when continuing a read.');
     }
-    const limit = rowLimit(args.limit, args.maxRows, 50, config.maxResultRows);
+    const limit = readRows.resolve(args.limit, args.maxRows);
     const ctx = context(request.mcpReq.signal);
     return withDataset(args, ctx, async view => {
       const columns = args.columns?.map(quoteIdentifier).join(', ') ?? '*';
@@ -82,7 +83,7 @@ export function registerDatasetTools(
     title: 'Query a named dataset with SQL',
     description: 'Run read-only SQL on lakehouse_table. Join a second named dataset or pinned Iceberg table as lakehouse_second.',
     inputSchema: z.strictObject({
-      ...selection, ...resultFields, sql: z.string().trim().min(1).max(config.maxSqlLength),
+      ...selection, ...queryRows.fields, sql: sqlStatementSchema(config.maxSqlLength),
       secondDataset: z.strictObject(selection).optional(), secondTable: secondTableField,
     }),
     annotations,
@@ -94,7 +95,7 @@ export function registerDatasetTools(
     if (secondTable && config.catalogType === 'datasets') {
       throw new Error('Configure an Iceberg catalog for secondTable.');
     }
-    const maxRows = rowLimit(args.limit, args.maxRows, 100, config.maxResultRows);
+    const maxRows = queryRows.resolve(args.limit, args.maxRows);
     const ctx = context(request.mcpReq.signal);
     const { signal } = ctx;
     return withDataset(args, ctx, async first => {

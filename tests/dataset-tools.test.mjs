@@ -44,8 +44,8 @@ function tools(client) {
   };
 }
 
-async function embedded(t, datasets, environment = {}) {
-  const server = createServer(loadDatasetConfig(datasets, environment));
+async function embedded(t, datasets, environment = {}, limits) {
+  const server = createServer(loadDatasetConfig(datasets, environment, limits));
   const client = new Client(clientInfo);
   const [a, b] = InMemoryTransport.createLinkedPair();
   t.after(async () => {
@@ -157,6 +157,20 @@ test('the demo joins historical Iceberg rows and returns typed streams from tabl
   assert.deepEqual(decode(sample).toArray(), [{ id: 1n }, { id: 2n }]);
   const query = await call('query_table', { ...orders, sql: 'SELECT COUNT(*) AS n FROM lakehouse_table', output: 'arrow' });
   assert.deepEqual(decode(query).toArray(), [{ n: 3n }]);
+});
+
+test('a numeric cap returns the requested rows and detects one more row for truncation', async t => {
+  const dataset = bufferDataset('sales', 'parquet', sales());
+  const { call, fails } = await embedded(t, [dataset], {}, { maxResultRows: 2, maxSqlLength: 1_000 });
+  const sql = 'SELECT id FROM lakehouse_table ORDER BY id';
+  const page = await call('query_dataset', { dataset: 'sales', sql, maxRows: 10 });
+  assert.equal(page.count, 2);
+  assert.equal(page.maxRows, 2);
+  assert.equal(page.truncated, true);
+  const exact = await call('query_dataset', { dataset: 'sales', sql: sql + ' LIMIT 2' });
+  assert.equal(exact.count, 2);
+  assert.equal(exact.truncated, false);
+  await fails('query_dataset', { dataset: 'sales', sql: sql + ' /*' + 'a'.repeat(1_000) + '*/' }, /1000/);
 });
 
 test('scan, working set and wire budgets apply to datasets and allow exact metadata counts', async t => {

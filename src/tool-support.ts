@@ -23,8 +23,27 @@ export const offsetSchema = z.number().int().min(0).max(maxOffset).default(0)
   .describe('Number of entries to skip. Use nextOffset from the previous result.');
 export const rowLimitSchema = z.number().int().min(1).optional()
   .describe('Maximum number of rows to return, capped by the server.');
-export const outputSchema = z.enum(['json', 'arrow']).optional()
+const outputSchema = z.enum(['json', 'arrow']).optional()
   .describe('Return JSON rows (default) or a base64 Apache Arrow IPC stream.');
+
+/** Keep the advertised preview size and the runtime cap in sync. */
+export function previewRows(operation: 'read' | 'query', cap: number) {
+  const fallback = Math.min(operation === 'read' ? 50 : 100, cap);
+  const primary = operation === 'read' ? 'limit' : 'maxRows';
+  const size = `Maximum rows to return. Defaults to ${fallback}, capped at ${cap}.`;
+  const field = (name: typeof primary) =>
+    rowLimitSchema.describe(name === primary ? size : `Alias for ${primary}. ${size}`);
+  return {
+    fields: { limit: field('limit'), maxRows: field('maxRows'), output: outputSchema },
+    resolve(limit: number | undefined, maxRows: number | undefined) {
+      return rowLimit(limit, maxRows, fallback, cap);
+    },
+  };
+}
+
+export function sqlStatementSchema(maxSqlLength: number) {
+  return z.string().trim().min(1).max(maxSqlLength);
+}
 
 export function operationSignal(requestSignal: AbortSignal, timeoutMs: number): AbortSignal {
   return AbortSignal.any([requestSignal, AbortSignal.timeout(timeoutMs)]);

@@ -4,6 +4,7 @@ import { icebergSource, type SqlSession } from 'iceberg-sql';
 import type { RestTable, TableIdentifier } from 'iceberg-typescript/rest';
 import * as z from 'zod/v4';
 import type { LakehouseMcpConfig } from './config.js';
+import { captureServerConfig, type LakehouseMcpLimits } from './limits.js';
 import { pinPair, registerPair, type Pair } from './pinned.js';
 import { selectSnapshot } from 'iceberg-typescript/metadata';
 import { estimateCost } from './query-cost.js';
@@ -13,8 +14,8 @@ import { ResponseRows } from './format.js';
 import { newSession, executeQuery, supportsJoinLimit } from './query.js';
 import { registerDatasetTools } from './datasets/tools.js';
 import {
-  namespaceSchema, nextPageOffset, offsetSchema, operationSignal, outputSchema, quoteIdentifier, rowLimit,
-  rowLimitSchema, secondTableField, selectionFields, snapshotIdSchema, snapshotSelection, tableName, toolResult,
+  namespaceSchema, nextPageOffset, offsetSchema, operationSignal, previewRows, quoteIdentifier, rowLimit,
+  rowLimitSchema, secondTableField, selectionFields, snapshotIdSchema, snapshotSelection, sqlStatementSchema, tableName, toolResult,
 } from './tool-support.js';
 import { isWholeTableCount, metadataRowCount } from './metadata-count.js';
 
@@ -231,7 +232,7 @@ function registerReadTable(
   config: LakehouseMcpConfig,
   connection: CatalogConnection,
 ): void {
-  const defaultLimit = Math.min(50, config.maxResultRows);
+  const preview = previewRows('read', config.maxResultRows);
   server.registerTool(
     'read_table',
     {
@@ -241,9 +242,7 @@ function registerReadTable(
         namespace: namespaceSchema.min(1).describe('Namespace parts, from top level to leaf.'),
         table: tableName.describe('Iceberg table name.'),
         columns: z.array(z.string().min(1).max(255)).min(1).max(100).optional().describe('Top-level column names to return.'),
-        limit: rowLimitSchema,
-        maxRows: rowLimitSchema,
-        output: outputSchema,
+        ...preview.fields,
         ...selectionFields,
       }),
       annotations: {
@@ -254,7 +253,7 @@ function registerReadTable(
       },
     },
     async ({ namespace, table: name, columns, limit: requestedLimit, maxRows, snapshotId, ref, output }, context) => toolResult(config, async () => {
-      const limit = rowLimit(requestedLimit, maxRows, defaultLimit, config.maxResultRows);
+      const limit = preview.resolve(requestedLimit, maxRows);
       const signal = operationSignal(context.mcpReq.signal, config.timeoutMs);
       const selection = snapshotSelection(snapshotId, ref);
       const catalog = await connection.get(signal);
@@ -287,7 +286,7 @@ function registerQueryTable(
   config: LakehouseMcpConfig,
   connection: CatalogConnection,
 ): void {
-  const defaultLimit = Math.min(100, config.maxResultRows);
+  const preview = previewRows('query', config.maxResultRows);
   server.registerTool(
     'query_table',
     {
@@ -297,10 +296,8 @@ function registerQueryTable(
         namespace: namespaceSchema.min(1).describe('Namespace parts, from top level to leaf.'),
         table: tableName.describe('Iceberg table name.'),
         secondTable: secondTableField,
-        sql: z.string().trim().min(1).max(config.maxSqlLength).describe('Read-only SQL statement using lakehouse_table as the selected table.'),
-        limit: rowLimitSchema,
-        maxRows: rowLimitSchema,
-        output: outputSchema,
+        sql: sqlStatementSchema(config.maxSqlLength).describe('Read-only SQL statement using lakehouse_table as the selected table.'),
+        ...preview.fields,
         ...selectionFields,
       }),
       annotations: {
@@ -311,7 +308,7 @@ function registerQueryTable(
       },
     },
     async ({ namespace, table: name, sql, limit, maxRows: requestedRows, snapshotId, ref, secondTable, output }, context) => toolResult(config, async () => {
-      const maxRows = rowLimit(limit, requestedRows, defaultLimit, config.maxResultRows);
+      const maxRows = preview.resolve(limit, requestedRows);
       const signal = operationSignal(context.mcpReq.signal, config.timeoutMs);
       const selection = snapshotSelection(snapshotId, ref);
       const catalog = await connection.get(signal);
@@ -385,11 +382,32 @@ function registerReadMetadataTable(
   );
 }
 
-export function createServer(config: LakehouseMcpConfig): McpServer & AsyncDisposable {
-  const server = new McpServer(
-    { name: 'lakehouse-mcp', version: createRequire(import.meta.url)('../package.json').version },
-    { maxToolInputElements: 2_000 },
-  );
+class LakehouseMcpServer extends McpServer implements AsyncDisposable {
+  readonly #limits: LakehouseMcpLimits;
+
+  constructor(limits: LakehouseMcpLimits) {
+    super(
+      { name: 'lakehouse-mcp', version: createRequire(import.meta.url)('../package.json').version },
+      { maxToolInputElements: 2_000 },
+    );
+    this.#limits = limits;
+  }
+
+  /** The seven server budgets, including the maximum rows returned to a caller. */
+  get limits(): LakehouseMcpLimits {
+    return this.#limits;
+  }
+
+  [Symbol.asyncDispose](): Promise<void> {
+    return this.close();
+  }
+}
+
+export type { LakehouseMcpServer };
+
+export function createServer(options: LakehouseMcpConfig): LakehouseMcpServer {
+  const { config, limits } = captureServerConfig(options);
+  const server = new LakehouseMcpServer(limits);
   const connection = new CatalogConnection(config);
   if (config.datasets?.length) {
     registerDatasetTools(server, config, config.datasets, connection);
@@ -398,7 +416,7 @@ export function createServer(config: LakehouseMcpConfig): McpServer & AsyncDispo
     if (!config.datasets?.length) {
       throw new Error('Configure at least one dataset.');
     }
-    return Object.assign(server, { [Symbol.asyncDispose]: () => server.close() });
+    return server;
   }
 
   const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
@@ -407,7 +425,7 @@ export function createServer(config: LakehouseMcpConfig): McpServer & AsyncDispo
     title: 'Explain a table query',
     description: 'Plan a restricted SQL statement and estimate data rows and bytes from snapshot totals before pruning.',
     inputSchema: z.strictObject({
-      ...target, ...selectionFields, secondTable: secondTableField, sql: z.string().trim().min(1).max(config.maxSqlLength),
+      ...target, ...selectionFields, secondTable: secondTableField, sql: sqlStatementSchema(config.maxSqlLength),
     }),
     annotations,
   }, async ({ namespace, table, sql, snapshotId, ref, secondTable }, context) => toolResult(config, async () => {
@@ -550,5 +568,5 @@ export function createServer(config: LakehouseMcpConfig): McpServer & AsyncDispo
   registerQueryTable(server, config, connection);
   registerReadMetadataTable(server, config, connection);
 
-  return Object.assign(server, { [Symbol.asyncDispose]: () => server.close() });
+  return server;
 }

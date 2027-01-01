@@ -1,5 +1,5 @@
 import { SqlSession, validateSqlLimits, type SqlRow, type PlanStep } from 'iceberg-sql';
-import type { LakehouseMcpConfig } from './config.js';
+import type { LakehouseMcpLimits } from './config.js';
 import { ArrowPayload, ResponseRows, ResponseSizeError } from './format.js';
 import { sqlJsonValue } from './sql-values.js';
 import { basicJoin } from './pinned.js';
@@ -32,7 +32,7 @@ function requiresJoinLimit(plan: PlanStep): boolean {
   return false;
 }
 
-export function newSession(config: LakehouseMcpConfig, maxSqlLength = config.maxSqlLength): SqlSession {
+export function newSession(config: LakehouseMcpLimits, maxSqlLength = config.maxSqlLength): SqlSession {
   return new SqlSession({
     access: 'restricted',
     limits: {
@@ -58,7 +58,7 @@ interface QueryOptions {
 }
 
 export async function executeQuery(
-  session: SqlSession, config: LakehouseMcpConfig, sql: string,
+  session: SqlSession, config: LakehouseMcpLimits, sql: string,
   { maxRows, signal, paired, output, metadataCount: count }: QueryOptions,
 ) {
   if (!supportsJoinLimit) {

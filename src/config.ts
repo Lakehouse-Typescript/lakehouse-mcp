@@ -6,10 +6,13 @@ import type {
   RestS3Options,
 } from 'iceberg-typescript/rest';
 import type { Dataset } from './datasets/types.js';
+import { resolveMcpLimits, type Environment, type LakehouseMcpLimits } from './limits.js';
 
-type LakehouseMcpCatalogType = 'rest' | 'aws-glue' | 'datasets';
+export { DEFAULT_MCP_LIMITS, resolveMcpLimits, type Environment, type LakehouseMcpLimits } from './limits.js';
 
-export interface LakehouseMcpConfig {
+export type LakehouseMcpCatalogType = 'rest' | 'aws-glue' | 'datasets';
+
+export interface LakehouseMcpConfig extends LakehouseMcpLimits {
   readonly catalogType: LakehouseMcpCatalogType;
   readonly datasets?: readonly Dataset[];
   readonly catalogUrl?: string;
@@ -25,24 +28,9 @@ export interface LakehouseMcpConfig {
   readonly gcs?: Pick<RestGcsOptions, 'endpoint' | 'token' | 'userProject'>;
   readonly azure?: Pick<RestAzureOptions, 'credentials'>;
   readonly allowLocalFileIO: boolean;
-  /** Operation deadline in milliseconds, 100–300,000. Defaults to 30,000. */
-  readonly timeoutMs: number;
-  /** Returned rows per query, 1–5,000. Defaults to 500. */
-  readonly maxResultRows: number;
-  /** Rows scanned per query, 1–5,000,000. Defaults to 100,000. */
-  readonly maxScannedRows: number;
-  /** Join comparisons per query, 1–10,000,000. Defaults to 1,000,000. */
-  readonly maxJoinComparisons: number;
-  /** Working memory in bytes, 1–256 MiB. Defaults to 32 MiB. */
-  readonly maxWorkingMemoryBytes: number;
-  /** Response size in bytes, 1,024–10,000,000. Defaults to 1,000,000. */
-  readonly maxResponseBytes: number;
-  /** SQL length in UTF-16 code units, 1,000–32,768. Defaults to 16,384. */
-  readonly maxSqlLength: number;
   readonly secrets: readonly string[];
 }
 
-type Environment = Readonly<Record<string, string | undefined>>;
 type StorageProvider = 'auto' | 's3' | 'gcs' | 'azure' | 'multi';
 
 function optionalText(environment: Environment, name: string): string | undefined {
@@ -76,24 +64,6 @@ function booleanValue(
     return false;
   }
   throw new Error(`${name} must be true or false.`);
-}
-
-function integerValue(
-  environment: Environment,
-  name: string,
-  fallback: number,
-  minimum: number,
-  maximum: number,
-): number {
-  const raw = optionalText(environment, name);
-  if (raw === undefined) {
-    return fallback;
-  }
-  const value = Number(raw);
-  if (!Number.isSafeInteger(value) || value < minimum || value > maximum) {
-    throw new Error(`${name} must be an integer from ${minimum} to ${maximum}.`);
-  }
-  return value;
 }
 
 function httpUrl(value: string, name: string): URL {
@@ -321,7 +291,9 @@ function localHost(hostname: string): boolean {
   );
 }
 
-export function loadConfig(environment: Environment = process.env): LakehouseMcpConfig {
+export function loadConfig(
+  environment: Environment = process.env, limits?: Partial<LakehouseMcpLimits>,
+): LakehouseMcpConfig {
   const catalogType = configuredCatalogType(environment);
   const catalogUrlValue = optionalText(environment, 'ICEBERG_CATALOG_URL');
   const awsRegion = optionalText(environment, 'ICEBERG_AWS_REGION') ??
@@ -579,70 +551,31 @@ export function loadConfig(environment: Environment = process.env): LakehouseMcp
     } }),
     ...(useStorageProvider('azure') && { azure: { credentials: azureCredentials } }),
     allowLocalFileIO: booleanValue(environment, 'ICEBERG_ALLOW_LOCAL_FILE_IO'),
-    ...readLimits(environment),
+    ...resolveMcpLimits(limits, environment),
     secrets: secretRegistry.secrets,
   };
 }
 
+/** A local configuration always has a dataset list and keeps local file access disabled. */
+export interface DatasetConfig extends LakehouseMcpConfig {
+  readonly catalogType: 'datasets';
+  readonly datasets: readonly Dataset[];
+  readonly allowLocalFileIO: false;
+}
+
 export function loadDatasetConfig(
-  datasets: readonly Dataset[], environment: Environment = process.env,
-): LakehouseMcpConfig {
+  datasets: readonly Dataset[], environment: Environment = process.env, limits?: Partial<LakehouseMcpLimits>,
+): DatasetConfig {
   if (!datasets.length) {
     throw new Error('Configure at least one dataset.');
   }
-  return { catalogType: 'datasets', datasets, allowLocalFileIO: false, ...readLimits(environment), secrets: [] };
+  return {
+    catalogType: 'datasets', datasets, allowLocalFileIO: false,
+    ...resolveMcpLimits(limits, environment), secrets: [],
+  };
 }
 
+/** Read the seven server budgets from environment variables. */
 export function readLimits(environment: Environment) {
-  return {
-    timeoutMs: integerValue(
-      environment,
-      'LAKEHOUSE_MCP_TIMEOUT_MS',
-      30_000,
-      100,
-      300_000,
-    ),
-    maxResultRows: integerValue(
-      environment,
-      'LAKEHOUSE_MCP_MAX_RESULT_ROWS',
-      500,
-      1,
-      5_000,
-    ),
-    maxScannedRows: integerValue(
-      environment,
-      'LAKEHOUSE_MCP_MAX_SCANNED_ROWS',
-      100_000,
-      1,
-      5_000_000,
-    ),
-    maxJoinComparisons: integerValue(
-      environment,
-      'LAKEHOUSE_MCP_MAX_JOIN_COMPARISONS',
-      1_000_000,
-      1,
-      10_000_000,
-    ),
-    maxWorkingMemoryBytes: integerValue(
-      environment,
-      'LAKEHOUSE_MCP_MAX_WORKING_MEMORY_BYTES',
-      32 * 1024 * 1024,
-      1024 * 1024,
-      256 * 1024 * 1024,
-    ),
-    maxResponseBytes: integerValue(
-      environment,
-      'LAKEHOUSE_MCP_MAX_RESPONSE_BYTES',
-      1_000_000,
-      1_024,
-      10_000_000,
-    ),
-    maxSqlLength: integerValue(
-      environment,
-      'LAKEHOUSE_MCP_MAX_SQL_LENGTH',
-      16_384,
-      1_000,
-      32_768,
-    ),
-  };
+  return { ...resolveMcpLimits({}, environment) };
 }

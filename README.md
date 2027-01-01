@@ -2,7 +2,7 @@
 
 Query Apache Iceberg, Parquet and Arrow from a Model Context Protocol (MCP) client. Join named files to an Iceberg snapshot with read-only SQL and return JSON rows or an Arrow stream.
 
-Node.js 22.15+ · [`lakehouse-mcp` on npm](https://www.npmjs.com/package/lakehouse-mcp) · [Quick start](#quick-start) · [CLI](#connect-your-catalog) · [Features](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
+Node.js 22.15+ · [`lakehouse-mcp` on npm](https://www.npmjs.com/package/lakehouse-mcp) · [Quick start](#quick-start) · [Install from source](#install-from-source) · [CLI](#connect-your-catalog) · [Features](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Quick start
 
@@ -83,6 +83,18 @@ Add this entry to your MCP client with your catalog URL, warehouse and a short-l
 Call `list_namespaces` with `{"limit":20}`. Pick a namespace from the result and pass it to `list_tables`. For `analytics`, use `{"namespace":["analytics"],"limit":20}`.
 
 The [client walkthrough](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/explore-iceberg-with-mcp.md) takes you from listing tables to running a read-only query.
+
+## Install from source
+
+From the repository root, install this checkout in a temporary project. The last command prints the version of the installed `lakehouse-mcp` CLI.
+
+```sh
+npm install
+app=$(mktemp -d)
+npm pack --silent --pack-destination "$app"
+npm --prefix "$app" install "$app"/*.tgz
+"$app/node_modules/.bin/lakehouse-mcp" --version
+```
 
 ## Guides
 
