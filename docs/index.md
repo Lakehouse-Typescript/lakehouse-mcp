@@ -5,5 +5,5 @@ tables.
 
 ## Connect and read
 
-- [Catalog configuration](configuration.md) — Set catalog, storage, authentication, and client settings.
-- [Tools and queries](tools.md) — List tables, read snapshots, and query a selected table.
+- [Catalog configuration](configuration.md) · Set catalog, storage, authentication, and client settings.
+- [Tools and queries](tools.md) · List tables, read snapshots, and query a selected table.

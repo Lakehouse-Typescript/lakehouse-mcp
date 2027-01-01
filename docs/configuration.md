@@ -130,25 +130,25 @@ The stdio protocol uses standard output. Diagnostics are written to standard err
 | `ICEBERG_CATALOG_TYPE` | `rest` | `rest` or `aws-glue`. |
 | `ICEBERG_WAREHOUSE` | Catalog default | Warehouse or required AWS Glue catalog ID. |
 | `ICEBERG_AWS_REGION` | `AWS_REGION` or `AWS_DEFAULT_REGION` | AWS Glue and S3 region. |
-| `ICEBERG_TOKEN` | — | REST bearer token. |
-| `ICEBERG_OAUTH_TOKEN_URL` | — | OAuth2 token endpoint. |
-| `ICEBERG_CLIENT_ID` | — | OAuth2 client ID. |
-| `ICEBERG_CLIENT_SECRET` | — | OAuth2 client secret. |
-| `ICEBERG_OAUTH_SCOPE` | — | OAuth2 scope. |
+| `ICEBERG_TOKEN` | Unset | REST bearer token. |
+| `ICEBERG_OAUTH_TOKEN_URL` | Unset | OAuth2 token endpoint. |
+| `ICEBERG_CLIENT_ID` | Unset | OAuth2 client ID. |
+| `ICEBERG_CLIENT_SECRET` | Unset | OAuth2 client secret. |
+| `ICEBERG_OAUTH_SCOPE` | Unset | OAuth2 scope. |
 | `ICEBERG_OAUTH_CLIENT_AUTH` | Provider default | `client_secret_basic` or `client_secret_post`. |
-| `ICEBERG_OAUTH_AUDIENCE` | — | OAuth2 audience. |
-| `ICEBERG_OAUTH_RESOURCE` | — | OAuth2 resource. |
-| `ICEBERG_CATALOG_HEADERS` | — | JSON object of catalog request headers. |
-| `ICEBERG_OAUTH_TOKEN_HEADERS` | — | JSON object of token request headers. |
+| `ICEBERG_OAUTH_AUDIENCE` | Unset | OAuth2 audience. |
+| `ICEBERG_OAUTH_RESOURCE` | Unset | OAuth2 resource. |
+| `ICEBERG_CATALOG_HEADERS` | Unset | JSON object of catalog request headers. |
+| `ICEBERG_OAUTH_TOKEN_HEADERS` | Unset | JSON object of token request headers. |
 | `ICEBERG_GCP_USE_ADC` | BigLake auto-detect | Use Google Application Default Credentials for the catalog. |
 | `ICEBERG_STORAGE_PROVIDER` | `auto` | `auto`, `s3`, `gcs`, `azure`, or `multi`. |
 | `ICEBERG_ACCESS_DELEGATION` | `auto` | `auto`, `none`, `vended-credentials`, or `remote-signing`. |
 | `ICEBERG_S3_REGION` | AWS default | S3 region. |
-| `ICEBERG_S3_ENDPOINT` | — | S3-compatible endpoint. |
+| `ICEBERG_S3_ENDPOINT` | Unset | S3-compatible endpoint. |
 | `ICEBERG_S3_PATH_STYLE` | SDK default | Use path-style S3 requests. |
 | `ICEBERG_GCS_TOKEN` | Google ADC | Google Cloud Storage access token override. |
 | `ICEBERG_GCS_ENDPOINT` | Google default | Google-compatible storage endpoint. |
-| `ICEBERG_GCS_USER_PROJECT` | — | Google Cloud project used for request billing. |
+| `ICEBERG_GCS_USER_PROJECT` | Unset | Google Cloud project used for request billing. |
 | `ICEBERG_AZURE_TOKEN` | Azure identity chain | Azure Storage access token. |
 | `ICEBERG_AZURE_SAS_TOKEN` | Azure identity chain | Azure Storage SAS token. |
 | `ICEBERG_ALLOW_LOCAL_FILE_IO` | `false` | Enable filesystem access supplied by a trusted catalog. |
