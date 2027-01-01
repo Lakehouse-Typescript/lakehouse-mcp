@@ -101,7 +101,9 @@ to count rows and fetch only the selected column buffers during a scan. Earlier
 readers use sequential chunks for streams. Parquet uses the installed
 `parquet-typescript` reader. Prefer standard
 logical timestamps, local times up to microsecond precision and decimals up
-to 38 digits. The server reports incompatible schemas before returning rows.
+to 38 digits. SQL expands negative Arrow decimal scales to whole numbers
+and widens precision for fractional scales, within the same 38-digit limit.
+The server reports incompatible schemas before returning rows.
 
 ### Read approved SeaweedFS exports
 

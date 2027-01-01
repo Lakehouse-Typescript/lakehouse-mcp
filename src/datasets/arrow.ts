@@ -29,7 +29,13 @@ function readDate64(value: unknown) {
   return date(Number(millis / 86_400_000n));
 }
 
-function conversion(type: DataType): Conversion {
+// Arrow 0.3 decodes runs in Vector.get(). Older readers expose plain types.
+type RunEncoded = { readonly kind: 'runEndEncoded'; readonly fields: readonly [unknown, { readonly type: DataType }] };
+
+function conversion(type: DataType | RunEncoded): Conversion {
+  if (typeof type === 'object' && type.kind === 'runEndEncoded') {
+    return conversion(type.fields[1].type);
+  }
   if (typeof type === 'object') {
     return logical(type);
   }
@@ -63,14 +69,20 @@ function logical(type: Exclude<DataType, string>): Conversion {
   switch (type.kind) {
     case 'fixedSizeBinary':
       return { type: 'binary', read: (v) => binary(v as Uint8Array) };
-    case 'decimal':
-      if (type.scale < 0 || type.scale > type.precision || type.precision > 38) {
-        throw new Error('Arrow decimal requires 0 <= scale <= precision <= 38 for SQL.');
+    case 'decimal': {
+      // SQL requires 0 <= scale <= precision. Widen before scanning any values.
+      const shift = Math.max(-type.scale, 0);
+      const scale = Math.max(type.scale, 0);
+      const precision = Math.max(type.precision + shift, scale);
+      if (precision > 38) {
+        throw new Error('Arrow decimal requires more than 38 digits for SQL.');
       }
+      const factor = 10n ** BigInt(shift);
       return {
-        type: 'decimal', icebergType: `decimal(${type.precision},${type.scale})`,
-        read: (v) => decimal(v as bigint, type.scale),
+        type: 'decimal', icebergType: `decimal(${precision},${scale})`,
+        read: (v) => decimal((v as bigint) * factor, scale),
       };
+    }
     case 'timestamp': {
       const zoned = Boolean(type.timezone);
       return {

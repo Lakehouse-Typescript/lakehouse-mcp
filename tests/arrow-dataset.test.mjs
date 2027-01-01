@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import * as arrow from 'arrow-typescript';
 import {
   Table, decimal as arrowDecimal, field, list, schema, tableFromArrays, tableFromIPC,
   tableToIPC, timestamp as arrowTimestamp, vectorFromArray,
@@ -10,7 +9,9 @@ import { encodeArrow, openArrow } from '../dist/datasets/arrow.js';
 import { ResponseSizeError } from '../dist/error-definitions.js';
 
 const budget = 1024 * 1024;
-const rangeStreams = 'openIPCRangeStream' in arrow;
+// The minimum Arrow version predates range streams and run-end encoding.
+const { openIPCRangeStream, runEndEncoded } = await import('arrow-typescript');
+const rangeStreams = typeof openIPCRangeStream === 'function';
 const context = {
   maxWorkingMemoryBytes: budget, maxScannedRows: 100, signal: new AbortController().signal,
 };
@@ -246,4 +247,38 @@ test('Arrow enforces memory and response limits and rejects unsupported output o
   assert.throws(() => encode('list', null), /Unsupported SQL type/);
   assert.throws(() => encode('unknown', 'payload'), /Expected null/);
   assert.throws(() => encodeArrow(columns, [[]], budget), /row width/);
+});
+
+test('Arrow SQL reads repeated bigint values and null runs from IPC', {
+  skip: !runEndEncoded,
+}, async () => {
+  const id = 9007199254740993n;
+  const values = [id, id, null, null, id + 1n];
+  const table = tableFromArrays({
+    id: vectorFromArray(values, runEndEncoded('int16', 'int64')),
+  });
+  for (const format of ['file', 'stream']) {
+    const { provider } = await openArrow([file(tableToIPC(table, format))], context);
+    assert.deepEqual(await query(provider, 'SELECT id FROM events'), values.map(value => [value]));
+  }
+});
+
+test('Arrow decimals widen exactly for SQL across both IPC encodings', async () => {
+  for (const format of ['file', 'stream']) {
+    const bytes = tableToIPC(tableFromArrays({
+      hundreds: vectorFromArray([-999n, null, 12n], arrowDecimal(3, -2)),
+      rate: vectorFromArray([99n, 1n, null], arrowDecimal(2, 4)),
+      amount: vectorFromArray([-12345678901234567890123456789123456789n, 1n, null], arrowDecimal(38, 9)),
+    }), format);
+    const { provider } = await openArrow([file(bytes)], context);
+    assert.deepEqual(await query(provider, 'select * from events'), [
+      [decimal(-99900n), decimal(99n, 4), decimal(-12345678901234567890123456789123456789n, 9)],
+      [null, decimal(1n, 4), decimal(1n, 9)],
+      [decimal(1200n), null, null],
+    ]);
+    const oversized = tableToIPC(tableFromArrays({
+      amount: vectorFromArray([1n], arrowDecimal(38, -1)),
+    }), format);
+    await assert.rejects(openArrow([file(oversized)], context), /38/);
+  }
 });
