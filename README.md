@@ -1,6 +1,6 @@
-# Lakehouse MCP
+# Lakehouse MCP - Query Iceberg, Parquet and Arrow with read-only SQL
 
-Query Apache Iceberg, Parquet and Arrow from a Model Context Protocol (MCP) client. Join named files to an Iceberg snapshot with read-only SQL and return JSON rows or an Arrow stream.
+Use a Model Context Protocol (MCP) client to join Parquet files and Arrow datasets with an Apache Iceberg snapshot. Get the results as JSON rows or an Arrow stream.
 
 Node.js 22.15+ · [`lakehouse-mcp` on npm](https://www.npmjs.com/package/lakehouse-mcp) · [Quick start](#quick-start) · [Install from source](#install-from-source) · [CLI](#connect-your-catalog) · [Features](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/lakehouse-mcp/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
